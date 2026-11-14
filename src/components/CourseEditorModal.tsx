@@ -1,10 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Course, Lesson, CourseQuizConfig, LessonExerciseConfig, User, CertificateConfig } from '../types';
 import { parseDocxFile } from '../lib/docxParser';
 import { X, Plus, Trash2, CheckCircle2, AlertCircle, Save, BookOpen, FileCheck2, Download, Award, Upload, Eye, Image as ImageIcon, ExternalLink, Sparkles, Video, Globe, Link } from 'lucide-react';
 import { CertificateView } from './CertificateView';
 import { TeacherAiModal } from './TeacherAiModal';
-import { getStoredCourses, saveStoredCourses } from '../lib/storage';
+import { getStoredCourses, saveStoredCourses, upsertCourseInLocalCache } from '../lib/storage';
 import { formatForDatetimeLocalInput } from '../lib/courseTime';
 
 import { notifySyncStatus } from './SyncNotificationToast';
@@ -77,117 +77,223 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
   const [teacherAiOpen, setTeacherAiOpen] = useState(false);
 
   const [saving, setSaving] = useState(false);
+  const [uploadingField, setUploadingField] = useState<'signatureImage' | 'logoImage' | 'bgCustomImage' | null>(null);
   const [msg, setMsg] = useState({ type: '', text: '' });
   const [p1Status, setP1Status] = useState('');
   const [p2Status, setP2Status] = useState('');
   const [p3Status, setP3Status] = useState('');
 
-  const handleImageFileUpload = (e: React.ChangeEvent<HTMLInputElement>, field: 'signatureImage' | 'logoImage' | 'bgCustomImage') => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const result = event.target?.result as string;
-      setCertConfig((prev) => ({ ...prev, [field]: result }));
-    };
-    reader.readAsDataURL(file);
+  const compressCertificateImage = (
+    file: File,
+    field: 'signatureImage' | 'logoImage' | 'bgCustomImage'
+  ): Promise<string> => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Không thể đọc tệp ảnh.'));
+      reader.onload = (event) => {
+        const rawDataUrl = event.target?.result as string;
+        if (!rawDataUrl) {
+          reject(new Error('Dữ liệu ảnh trống.'));
+          return;
+        }
+        // Keep small SVGs directly
+        if (file.type === 'image/svg+xml' && rawDataUrl.length < 180 * 1024) {
+          resolve(rawDataUrl);
+          return;
+        }
+
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const maxW = field === 'bgCustomImage' ? 1600 : field === 'signatureImage' ? 640 : 480;
+            const maxH = field === 'bgCustomImage' ? 1200 : field === 'signatureImage' ? 320 : 480;
+            let width = img.naturalWidth || img.width || maxW;
+            let height = img.naturalHeight || img.height || maxH;
+
+            const scale = Math.min(1, maxW / width, maxH / height);
+            width = Math.max(1, Math.round(width * scale));
+            height = Math.max(1, Math.round(height * scale));
+
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.clearRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+
+            if (field === 'bgCustomImage') {
+              const webpUrl = canvas.toDataURL('image/webp', 0.82);
+              const out = webpUrl.startsWith('data:image/webp')
+                ? webpUrl
+                : canvas.toDataURL('image/jpeg', 0.82);
+              resolve(out);
+              return;
+            }
+
+            // Preserve transparency for logoImage & signatureImage
+            let out = canvas.toDataURL('image/png');
+            if (out.length > 260 * 1024) {
+              const webpUrl = canvas.toDataURL('image/webp', 0.88);
+              if (webpUrl.startsWith('data:image/webp') && webpUrl.length < out.length) {
+                out = webpUrl;
+              }
+            }
+            if (out.length > 400 * 1024) {
+              const smallerScale = Math.sqrt((300 * 1024) / out.length);
+              const c2 = document.createElement('canvas');
+              c2.width = Math.max(1, Math.round(width * smallerScale));
+              c2.height = Math.max(1, Math.round(height * smallerScale));
+              const ctx2 = c2.getContext('2d');
+              if (ctx2) {
+                ctx2.drawImage(canvas, 0, 0, c2.width, c2.height);
+                const png2 = c2.toDataURL('image/png');
+                const webp2 = c2.toDataURL('image/webp', 0.85);
+                out = webp2.startsWith('data:image/webp') && webp2.length < png2.length ? webp2 : png2;
+              }
+            }
+            resolve(out);
+          } catch {
+            resolve(rawDataUrl);
+          }
+        };
+        img.onerror = () => resolve(rawDataUrl);
+        img.src = rawDataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
+  const handleImageFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, field: 'signatureImage' | 'logoImage' | 'bgCustomImage') => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      setUploadingField(field);
+      const compressedDataUrl = await compressCertificateImage(file, field);
+      setCertConfig((prev) => ({ ...prev, [field]: compressedDataUrl }));
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.message || 'Không thể xử lý ảnh tải lên.' });
+    } finally {
+      setUploadingField(null);
+    }
+  };
+
+  const prevInitKeyRef = useRef<string | null>(null);
+
   useEffect(() => {
-    if (isOpen) {
-      setMsg({ type: '', text: '' });
-      setP1Status('');
-      setP2Status('');
-      setP3Status('');
+    if (!isOpen) {
+      prevInitKeyRef.current = null;
+      return;
+    }
 
-      if (courseToEdit) {
-        setCourseId(courseToEdit.courseId);
-        setTitle(courseToEdit.title || '');
-        setDescription(courseToEdit.description || '');
-        setImageUrl(courseToEdit.imageUrl || '');
-        setStartDate(formatForDatetimeLocalInput(courseToEdit.startDate));
-        setEndDate(formatForDatetimeLocalInput(courseToEdit.endDate));
-        setLessons(courseToEdit.lessons ? JSON.parse(JSON.stringify(courseToEdit.lessons)) : []);
-        
-        const q = courseToEdit.quizConfig || {};
-        setEnableQuiz(q.enabled !== false);
-        setQuizConfig({
-          enabled: q.enabled !== false,
-          durationMin: q.durationMin || 15,
-          maxAttempts: q.maxAttempts || 1,
-          passingScore: q.passingScore !== undefined ? q.passingScore : 80,
-          p1: q.p1 || { enabled: true, count: 0, totalScore: 0, bank: [] },
-          p2: q.p2 || { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-          p3: q.p3 || { enabled: false, count: 0, totalScore: 0, bank: [] },
-        });
+    const initKey = courseToEdit ? `edit:${courseToEdit.courseId}` : 'new';
+    if (prevInitKeyRef.current === initKey) {
+      return;
+    }
+    prevInitKeyRef.current = initKey;
 
-        const cert = courseToEdit.certificateConfig || {};
-        setCertConfig({
-          enabled: cert.enabled !== false,
-          parentOrganization: cert.parentOrganization || 'ĐOÀN TNCS HỒ CHÍ MINH',
-          organization: cert.organization || 'TRƯỜNG THPT NGUYỄN QUANG DIÊU',
-          signerTitle: cert.signerTitle || 'GIÁO VIÊN',
-          delegateTitle: cert.delegateTitle || '',
-          signerName: cert.signerName || currentUser?.fullName || currentUser?.hoTen || courseToEdit.authorName || '',
-          signatureImage: cert.signatureImage || '',
-          logoImage: cert.logoImage || '',
-          bgTheme: cert.bgTheme || 'blue_gold',
-          bgCustomImage: cert.bgCustomImage || '',
-          certNumberSuffix: cert.certNumberSuffix || 'GCN/ĐTN',
-        });
+    setMsg({ type: '', text: '' });
+    setP1Status('');
+    setP2Status('');
+    setP3Status('');
 
-        const om = courseToEdit.onlineMeetingConfig || {};
-        const isOmEnabled = om.enabled === true || (Boolean(om.meetingUrl && om.meetingUrl.trim()) && om.enabled !== false);
-        setOnlineMeetingConfig({
-          enabled: isOmEnabled,
-          platform: om.platform || 'google_meet',
-          meetingUrl: om.meetingUrl || '',
-          title: om.title || '',
-          scheduleTime: om.scheduleTime || '',
-          note: om.note || '',
-        });
-      } else {
-        setCourseId('');
-        setTitle('');
-        setDescription('');
-        setImageUrl('');
-        setStartDate('');
-        setEndDate('');
-        setLessons([]);
-        setEnableQuiz(true);
-        setQuizConfig({
-          enabled: true,
-          durationMin: 15,
-          maxAttempts: 1,
-          passingScore: 80,
-          p1: { enabled: true, count: 0, totalScore: 0, bank: [] },
-          p2: { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-          p3: { enabled: false, count: 0, totalScore: 0, bank: [] },
-        });
+    if (courseToEdit) {
+      setCourseId(courseToEdit.courseId);
+      setTitle(courseToEdit.title || '');
+      setDescription(courseToEdit.description || '');
+      setImageUrl(courseToEdit.imageUrl || '');
+      setStartDate(formatForDatetimeLocalInput(courseToEdit.startDate));
+      setEndDate(formatForDatetimeLocalInput(courseToEdit.endDate));
+      setLessons(courseToEdit.lessons ? JSON.parse(JSON.stringify(courseToEdit.lessons)) : []);
+      
+      const q = courseToEdit.quizConfig || {};
+      setEnableQuiz(q.enabled !== false);
+      setQuizConfig({
+        enabled: q.enabled !== false,
+        durationMin: q.durationMin || 15,
+        maxAttempts: q.maxAttempts || 1,
+        passingScore: q.passingScore !== undefined ? q.passingScore : 80,
+        p1: q.p1 || { enabled: true, count: 0, totalScore: 0, bank: [] },
+        p2: q.p2 || { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
+        p3: q.p3 || { enabled: false, count: 0, totalScore: 0, bank: [] },
+      });
 
-        setCertConfig({
-          enabled: true,
-          parentOrganization: 'ĐOÀN TNCS HỒ CHÍ MINH',
-          organization: 'TRƯỜNG THPT NGUYỄN QUANG DIÊU',
-          signerTitle: 'GIÁO VIÊN',
-          delegateTitle: '',
-          signerName: currentUser?.fullName || currentUser?.hoTen || '',
-          signatureImage: '',
-          logoImage: '',
-          bgTheme: 'blue_gold',
-          bgCustomImage: '',
-          certNumberSuffix: 'GCN/ĐTN',
-        });
+      const cert = courseToEdit.certificateConfig || {};
+      setCertConfig({
+        enabled: cert.enabled !== false,
+        parentOrganization: cert.parentOrganization || 'ĐOÀN TNCS HỒ CHÍ MINH',
+        organization: cert.organization || 'TRƯỜNG THPT NGUYỄN QUANG DIÊU',
+        signerTitle: cert.signerTitle || 'GIÁO VIÊN',
+        delegateTitle: cert.delegateTitle || '',
+        signerName: cert.signerName || currentUser?.fullName || currentUser?.hoTen || courseToEdit.authorName || '',
+        signatureImage: cert.signatureImage || '',
+        logoImage: cert.logoImage || '',
+        logoSize: cert.logoSize ?? 96,
+        signatureSize: cert.signatureSize ?? 80,
+        fontSizeScale: cert.fontSizeScale ?? 100,
+        bgTheme: cert.bgTheme || 'blue_gold',
+        bgCustomImage: cert.bgCustomImage || '',
+        certNumberSuffix: cert.certNumberSuffix || 'GCN/ĐTN',
+      });
 
-        setOnlineMeetingConfig({
-          enabled: false,
-          platform: 'google_meet',
-          meetingUrl: '',
-          title: '',
-          scheduleTime: '',
-          note: '',
-        });
-      }
+      const om = courseToEdit.onlineMeetingConfig || {};
+      const isOmEnabled = om.enabled === true || (Boolean(om.meetingUrl && om.meetingUrl.trim()) && om.enabled !== false);
+      setOnlineMeetingConfig({
+        enabled: isOmEnabled,
+        platform: om.platform || 'google_meet',
+        meetingUrl: om.meetingUrl || '',
+        title: om.title || '',
+        scheduleTime: om.scheduleTime || '',
+        note: om.note || '',
+      });
+    } else {
+      setCourseId('');
+      setTitle('');
+      setDescription('');
+      setImageUrl('');
+      setStartDate('');
+      setEndDate('');
+      setLessons([]);
+      setEnableQuiz(true);
+      setQuizConfig({
+        enabled: true,
+        durationMin: 15,
+        maxAttempts: 1,
+        passingScore: 80,
+        p1: { enabled: true, count: 0, totalScore: 0, bank: [] },
+        p2: { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
+        p3: { enabled: false, count: 0, totalScore: 0, bank: [] },
+      });
+
+      setCertConfig({
+        enabled: true,
+        parentOrganization: 'ĐOÀN TNCS HỒ CHÍ MINH',
+        organization: 'TRƯỜNG THPT NGUYỄN QUANG DIÊU',
+        signerTitle: 'GIÁO VIÊN',
+        delegateTitle: '',
+        signerName: currentUser?.fullName || currentUser?.hoTen || '',
+        signatureImage: '',
+        logoImage: '',
+        logoSize: 96,
+        signatureSize: 80,
+        fontSizeScale: 100,
+        bgTheme: 'blue_gold',
+        bgCustomImage: '',
+        certNumberSuffix: 'GCN/ĐTN',
+      });
+
+      setOnlineMeetingConfig({
+        enabled: false,
+        platform: 'google_meet',
+        meetingUrl: '',
+        title: '',
+        scheduleTime: '',
+        note: '',
+      });
     }
   }, [isOpen, courseToEdit, currentUser]);
 
@@ -436,7 +542,6 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       author: currentUser,
     };
 
-    setSaving(true);
     let apiHandled = false;
 
     try {
@@ -452,31 +557,39 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
           apiHandled = true;
           const savedCourse: Course = data.course || courseData;
 
-          // Sync with LocalStorage
-          const stored = getStoredCourses();
-          const existingIdx = stored.findIndex((c) => c.courseId === savedCourse.courseId);
-          if (existingIdx >= 0) {
-            stored[existingIdx] = savedCourse;
-          } else {
-            stored.unshift(savedCourse);
-          }
-          saveStoredCourses(stored);
+          // Update local memory cache directly without firing a redundant PUT /api/lms-kv/courses
+          upsertCourseInLocalCache(savedCourse);
 
           notifySyncStatus(
             'success',
             'Lưu khóa học thành công',
-            `Khóa học "${savedCourse.title}" đã được lưu và cập nhật ngay lập tức trên hệ thống.`
+            `Khóa học "${savedCourse.title}" (bao gồm cấu hình Giấy chứng nhận) đã được lưu lên Supabase.`
           );
           onSaveSuccess(savedCourse);
           onClose();
         } else {
-          setMsg({ type: 'error', text: data.message || 'Lỗi khi lưu khóa học' });
+          const errMsg = data.message || 'Lỗi khi lưu khóa học lên máy chủ';
+          setMsg({ type: 'error', text: errMsg });
+          notifySyncStatus('error', 'Không thể lưu khóa học', errMsg);
           apiHandled = true;
         }
+      } else {
+        let errMsg = `Máy chủ từ chối lưu (${res.status})`;
+        if (res.status === 413) {
+          errMsg = 'Dung lượng ảnh hoặc dữ liệu khóa học quá lớn vượt giới hạn truyền tải. Vui lòng chọn ảnh Logo/Chữ ký nhẹ hơn.';
+        } else {
+          try {
+            const errJson = await res.json();
+            if (errJson?.message) errMsg = errJson.message;
+          } catch {}
+        }
+        setMsg({ type: 'error', text: errMsg });
+        notifySyncStatus('error', 'Lỗi lưu lên Supabase', errMsg);
+        apiHandled = true;
       }
     } catch (err: any) {
-      console.warn('Backend API /api/courses/save unavailable, saving course locally.');
-      notifySyncStatus('warning', 'Khóa học chưa đồng bộ máy chủ', 'Không thể kết nối máy chủ để lưu khóa học. Khóa học đã được lưu tạm thời trên trình duyệt (LocalStorage).');
+      console.warn('Backend API /api/courses/save unavailable, saving course locally.', err);
+      notifySyncStatus('warning', 'Khóa học chưa đồng bộ máy chủ', 'Không thể kết nối máy chủ để lưu khóa học. Khóa học đã được lưu tạm thời trên trình duyệt.');
     } finally {
       setSaving(false);
     }
@@ -1998,11 +2111,11 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={saving}
+            disabled={saving || uploadingField !== null}
             className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-xs shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
           >
             <Save className="w-4 h-4" />
-            {saving ? 'Đang lưu...' : 'Lưu khóa học'}
+            {uploadingField ? 'Đang xử lý ảnh...' : saving ? 'Đang lưu...' : 'Lưu khóa học'}
           </button>
         </div>
       </div>
@@ -2068,6 +2181,9 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
             signerName: cert.signerName || currentUser?.fullName || currentUser?.hoTen || prefilledCourse.authorName || '',
             signatureImage: cert.signatureImage || '',
             logoImage: cert.logoImage || '',
+            logoSize: cert.logoSize ?? 96,
+            signatureSize: cert.signatureSize ?? 80,
+            fontSizeScale: cert.fontSizeScale ?? 100,
             bgTheme: cert.bgTheme || 'blue_sky',
             bgCustomImage: cert.bgCustomImage || '',
             certNumberSuffix: cert.certNumberSuffix || 'NQD-AI',

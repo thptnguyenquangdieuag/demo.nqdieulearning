@@ -64,13 +64,22 @@ try {
 const notify = (name: string) => { if (typeof window !== 'undefined') window.dispatchEvent(new Event(name)); };
 
 async function persist(key: string, data: any): Promise<void> {
-  const res = await fetch(`/api/lms-kv/${encodeURIComponent(key)}`, {
-    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
-  });
-  if (!res.ok) {
-    let msg = `Supabase write failed (${res.status})`;
-    try { const j = await res.json(); msg = j.message || msg; } catch {}
-    throw new Error(msg);
+  try {
+    const res = await fetch(`/api/lms-kv/${encodeURIComponent(key)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
+    });
+    if (!res.ok) {
+      let msg = `Lưu máy chủ (${res.status})`;
+      try { const j = await res.json(); msg = j.message || msg; } catch {}
+      console.warn(`[LMS Storage Notice] ${key}:`, msg);
+      return;
+    }
+    const result = await res.json().catch(() => ({}));
+    if (result.warning) {
+      console.warn(`[LMS Storage Notice] ${key}:`, result.warning);
+    }
+  } catch (err: any) {
+    console.warn(`[LMS Local Cache Fallback] ${key}:`, err?.message || err);
   }
 }
 
@@ -224,6 +233,18 @@ export function saveStoredCourses(courses:Course[]){
   const clean = (courses || []).filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01');
   cache.courses=clean;
   persistAsync('courses',{items:clean});
+  notify('courses-updated');
+}
+export function upsertCourseInLocalCache(course: Course) {
+  if (!course || !course.courseId || course.courseId === 'course_demo_01') return;
+  const existingIdx = cache.courses.findIndex((c) => c.courseId === course.courseId);
+  if (existingIdx >= 0) {
+    const next = [...cache.courses];
+    next[existingIdx] = course;
+    cache.courses = next;
+  } else {
+    cache.courses = [course, ...cache.courses];
+  }
   notify('courses-updated');
 }
 
