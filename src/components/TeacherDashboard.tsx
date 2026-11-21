@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Course, User, ResetPasswordRequest, PendingRegistration } from '../types';
 import { CourseEditorModal } from './CourseEditorModal';
 import { TeacherStatsModal } from './TeacherStatsModal';
@@ -28,7 +28,6 @@ import {
   TrendingUp,
   BarChart3,
   MessageSquare,
-  RefreshCw,
   GraduationCap,
   Megaphone,
   Search,
@@ -40,7 +39,12 @@ import {
   Server,
   Activity,
   Lock,
+  Database,
+  Wifi,
+  WifiOff,
+  Gauge,
 } from 'lucide-react';
+import { checkSupabaseConnection } from '../lib/supabaseClient';
 import { getCourseTimeStatus, formatDateTimeDisplay } from '../lib/courseTime';
 import {
   getStoredCourses,
@@ -56,6 +60,7 @@ import {
   getStoredQaQuestions,
   fetchQaQuestionsFromApi,
   fetchPendingSummaryFromApi,
+  sortCoursesOldestFirst,
 } from '../lib/storage';
 
 interface TeacherDashboardProps {
@@ -71,6 +76,7 @@ interface TeacherDashboardProps {
   onOpenCourseEditor?: (course?: Course | null) => void;
   onStartLearning?: (courseId: string) => void;
   onOpenCourseDetail?: (courseId: string) => void;
+  onOpenSupabaseConfig?: () => void;
   notificationSubTab?: 'NOTIFICATIONS' | 'NOTICE_BOARD';
 }
 
@@ -87,6 +93,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   onOpenCourseEditor,
   onStartLearning,
   onOpenCourseDetail,
+  onOpenSupabaseConfig,
   notificationSubTab,
 }) => {
   const [editorOpen, setEditorOpen] = useState(false);
@@ -130,6 +137,42 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
   const [pendingResetCount, setPendingResetCount] = useState<number>(0);
   const [pendingRegCount, setPendingRegCount] = useState<number>(0);
   const [pendingQaCount, setPendingQaCount] = useState<number>(0);
+
+  const [dbMonitor, setDbMonitor] = useState<{
+    checking: boolean;
+    checked: boolean;
+    connected: boolean;
+    configured: boolean;
+    latencyMs: number | null;
+    message: string;
+  }>({
+    checking: true,
+    checked: false,
+    connected: false,
+    configured: false,
+    latencyMs: null,
+    message: '',
+  });
+
+  const runDbMonitorCheck = useCallback(async () => {
+    setDbMonitor((prev) => ({ ...prev, checking: true }));
+    const res = await checkSupabaseConnection();
+    setDbMonitor({
+      checking: false,
+      checked: true,
+      connected: res.connected,
+      configured: res.configured,
+      latencyMs: res.latencyMs,
+      message: res.message || '',
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'overview') return;
+    runDbMonitorCheck();
+    const interval = setInterval(runDbMonitorCheck, 30000);
+    return () => clearInterval(interval);
+  }, [activeTab, runDbMonitorCheck]);
 
   const ownedCourses = useMemo(() => {
     return courses.filter((c) => {
@@ -522,41 +565,43 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
 
   // Filter courses by Grade, Time Status, and Search query
   const filteredCourses = useMemo(() => {
-    return ownedCourses.filter((c) => {
-      // Grade filter
-      if (gradeFilter !== 'ALL') {
-        const titleUpper = (c.title || '').toUpperCase();
-        const descUpper = (c.description || '').toUpperCase();
-        const gradeKey = `KHỐI ${gradeFilter}`;
-        const gradeKey2 = `LỚP ${gradeFilter}`;
-        const gradeKey3 = `K${gradeFilter}`;
-        const hasGrade =
-          titleUpper.includes(gradeKey) ||
-          titleUpper.includes(gradeKey2) ||
-          titleUpper.includes(gradeKey3) ||
-          descUpper.includes(gradeKey) ||
-          descUpper.includes(gradeKey2);
-        if (!hasGrade) return false;
-      }
+    return sortCoursesOldestFirst(
+      ownedCourses.filter((c) => {
+        // Grade filter
+        if (gradeFilter !== 'ALL') {
+          const titleUpper = (c.title || '').toUpperCase();
+          const descUpper = (c.description || '').toUpperCase();
+          const gradeKey = `KHỐI ${gradeFilter}`;
+          const gradeKey2 = `LỚP ${gradeFilter}`;
+          const gradeKey3 = `K${gradeFilter}`;
+          const hasGrade =
+            titleUpper.includes(gradeKey) ||
+            titleUpper.includes(gradeKey2) ||
+            titleUpper.includes(gradeKey3) ||
+            descUpper.includes(gradeKey) ||
+            descUpper.includes(gradeKey2);
+          if (!hasGrade) return false;
+        }
 
-      // Time status filter
-      if (timeStatusFilter !== 'ALL') {
-        const timeStatus = getCourseTimeStatus(c);
-        if (timeStatus !== timeStatusFilter) return false;
-      }
+        // Time status filter
+        if (timeStatusFilter !== 'ALL') {
+          const timeStatus = getCourseTimeStatus(c);
+          if (timeStatus !== timeStatusFilter) return false;
+        }
 
-      // Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.trim().toLowerCase();
-        const matches =
-          (c.title || '').toLowerCase().includes(q) ||
-          (c.description || '').toLowerCase().includes(q) ||
-          (c.authorName || '').toLowerCase().includes(q);
-        if (!matches) return false;
-      }
+        // Search query
+        if (searchQuery.trim()) {
+          const q = searchQuery.trim().toLowerCase();
+          const matches =
+            (c.title || '').toLowerCase().includes(q) ||
+            (c.description || '').toLowerCase().includes(q) ||
+            (c.authorName || '').toLowerCase().includes(q);
+          if (!matches) return false;
+        }
 
-      return true;
-    });
+        return true;
+      })
+    );
   }, [ownedCourses, gradeFilter, timeStatusFilter, searchQuery]);
 
   const teacherStudentCount = studentCount > 0 ? studentCount : 38;
@@ -587,109 +632,236 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
             </div>
           </div>
 
-          {/* Bento KPI Stat Metric Cards */}
-          <div className={`grid grid-cols-1 sm:grid-cols-2 ${isAdmin ? 'md:grid-cols-3 xl:grid-cols-5' : 'md:grid-cols-2 xl:grid-cols-4'} gap-2.5 sm:gap-3.5 transition-all duration-300`}>
-            {/* Card 1: Tổng Học sinh (Blue Accent) */}
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-blue-300 transition-all flex flex-col justify-between space-y-2.5 min-w-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#0B4D9C] text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Users className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate">
-                    {studentCount}
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-bold text-slate-500 block truncate">
-                    {isAdmin ? 'Học sinh toàn trường' : 'Tổng học sinh'}
-                  </span>
-                </div>
-              </div>
-              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-slate-500 min-w-0">
-                <span className="shrink-0 text-blue-600">➔</span>
-                <span className="truncate">{isAdmin ? 'Tổng học sinh toàn trường' : 'Học sinh đăng ký khóa học của bạn'}</span>
-              </div>
-            </div>
+          {/* Bento KPI Stat Metric Cards: Hàng 1 (Database, Trạng thái, Tốc độ kết nối, Khóa học hiện có) & Hàng 2 (Giáo viên quản lý, Học sinh toàn trường, Điểm kiểm tra TB, Tỷ lệ Chuyên cần) */}
+          {(() => {
+            const isDbInitialChecking = dbMonitor.checking && !dbMonitor.checked;
+            const isDbConnected = dbMonitor.connected;
+            const latencyMs = dbMonitor.latencyMs;
 
-            {/* Card 2: Tổng Giáo viên (Only for Admin) */}
-            {isAdmin && (
-              <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-emerald-300 transition-all flex flex-col justify-between space-y-2.5 min-w-0">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                    <UserCheck className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+            const speedInfo = (() => {
+              if (isDbInitialChecking) {
+                return {
+                  label: 'Đang đo...',
+                  desc: 'Đang đo độ trễ tới Supabase',
+                  iconBg: 'bg-slate-500',
+                  borderHover: 'hover:border-slate-300',
+                  textColor: 'text-slate-600',
+                };
+              }
+              if (!isDbConnected || latencyMs === null) {
+                return {
+                  label: 'Ngoại tuyến',
+                  desc: 'Không có kết nối Supabase',
+                  iconBg: 'bg-rose-600',
+                  borderHover: 'hover:border-rose-300',
+                  textColor: 'text-rose-600',
+                };
+              }
+              if (latencyMs <= 150) {
+                return {
+                  label: `Nhanh (${latencyMs} ms)`,
+                  desc: 'Phân loại: Nhanh (≤ 150 ms)',
+                  iconBg: 'bg-emerald-600',
+                  borderHover: 'hover:border-emerald-300',
+                  textColor: 'text-emerald-700',
+                };
+              }
+              if (latencyMs <= 400) {
+                return {
+                  label: `Ổn định (${latencyMs} ms)`,
+                  desc: 'Phân loại: Ổn định (≤ 400 ms)',
+                  iconBg: 'bg-sky-600',
+                  borderHover: 'hover:border-sky-300',
+                  textColor: 'text-sky-700',
+                };
+              }
+              return {
+                label: `Chậm (${latencyMs} ms)`,
+                desc: 'Phân loại: Chậm (> 400 ms)',
+                iconBg: 'bg-amber-500',
+                borderHover: 'hover:border-amber-300',
+                textColor: 'text-amber-700',
+              };
+            })();
+
+            const handleOpenSupabaseDialog = () => {
+              if (isAdmin && onOpenSupabaseConfig) {
+                onOpenSupabaseConfig();
+              } else {
+                setAdminDataModalOpen(true);
+              }
+            };
+
+            return (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3.5 transition-all duration-300">
+                {/* HÀNG 1 - HỘP 1: Database */}
+                <div className={`bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md ${isDbConnected ? 'hover:border-emerald-300' : 'hover:border-amber-300'} transition-all flex items-center min-w-0`}>
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl ${isDbInitialChecking ? 'bg-slate-500' : isDbConnected ? 'bg-emerald-600' : 'bg-amber-500'} text-white flex items-center justify-center shrink-0 shadow-sm`}>
+                      <Database className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Database
+                      </span>
+                      <span className="text-sm sm:text-[15px] font-black text-slate-900 tracking-tight block leading-snug break-words">
+                        {isDbInitialChecking
+                          ? 'Đang kiểm tra...'
+                          : isDbConnected
+                          ? 'Supabase'
+                          : 'Bộ nhớ cục bộ (localStorage)'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate">
-                      {teacherCount}
-                    </span>
-                    <span className="text-[11px] sm:text-xs font-bold text-slate-500 block truncate">
-                      Giáo viên quản lý
-                    </span>
+                </div>
+
+                {/* HÀNG 1 - HỘP 2: Trạng thái */}
+                <div
+                  role={!isDbInitialChecking && !isDbConnected ? 'button' : undefined}
+                  tabIndex={!isDbInitialChecking && !isDbConnected ? 0 : undefined}
+                  onClick={!isDbInitialChecking && !isDbConnected ? handleOpenSupabaseDialog : undefined}
+                  onKeyDown={(e) => {
+                    if (!isDbInitialChecking && !isDbConnected && (e.key === 'Enter' || e.key === ' ')) {
+                      e.preventDefault();
+                      handleOpenSupabaseDialog();
+                    }
+                  }}
+                  title={!isDbInitialChecking && !isDbConnected ? 'Bấm để mở hộp thoại cấu hình Supabase' : undefined}
+                  className={`bg-white border rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md transition-all flex items-center min-w-0 ${
+                    !isDbInitialChecking && !isDbConnected
+                      ? 'border-rose-200 hover:border-rose-400 cursor-pointer active:scale-[0.99]'
+                      : 'border-slate-200/90 hover:border-emerald-300'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl ${isDbInitialChecking ? 'bg-slate-500' : isDbConnected ? 'bg-emerald-600' : 'bg-rose-600'} text-white flex items-center justify-center shrink-0 shadow-sm`}>
+                      {isDbConnected || isDbInitialChecking ? (
+                        <Wifi className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                      ) : (
+                        <WifiOff className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Trạng thái
+                      </span>
+                      <span className={`text-sm sm:text-base font-black tracking-tight block leading-snug break-words ${isDbInitialChecking ? 'text-slate-700' : isDbConnected ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {isDbInitialChecking
+                          ? 'Đang kiểm tra...'
+                          : isDbConnected
+                          ? 'Kết nối tốt'
+                          : 'Chưa kết nối Supabase'}
+                      </span>
+                    </div>
                   </div>
                 </div>
-                <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-emerald-700 min-w-0">
-                  <span className="shrink-0">★</span>
-                  <span className="truncate">Đã kích hoạt tài khoản</span>
-                </div>
-              </div>
-            )}
 
-            {/* Card 3: Khóa học hiện có (Teal Accent) */}
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-teal-300 transition-all flex flex-col justify-between space-y-2.5 min-w-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <BookCheck className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                {/* HÀNG 1 - HỘP 3: Tốc độ kết nối */}
+                <div className={`bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md ${speedInfo.borderHover} transition-all flex items-center min-w-0`}>
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl ${speedInfo.iconBg} text-white flex items-center justify-center shrink-0 shadow-sm`}>
+                      <Gauge className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Tốc độ kết nối
+                      </span>
+                      <span className="text-sm sm:text-base font-black text-slate-900 tracking-tight block leading-snug truncate">
+                        {speedInfo.label}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate">
-                    {isAdmin ? courses.length : ownedCourses.length}
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-bold text-slate-500 block truncate">Khóa học hiện có</span>
-                </div>
-              </div>
-              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-teal-700 min-w-0">
-                <span className="shrink-0">★</span>
-                <span className="truncate">{isAdmin ? 'Toàn bộ chuyên đề' : 'Khóa học bạn phụ trách'}</span>
-              </div>
-            </div>
 
-            {/* Card 4: Điểm kiểm tra TB (Violet Accent) */}
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-violet-300 transition-all flex flex-col justify-between space-y-2.5 min-w-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <Award className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                {/* HÀNG 1 - HỘP 4: Khóa học hiện có */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-teal-300 transition-all flex items-center min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-teal-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <BookCheck className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Khóa học hiện có
+                      </span>
+                      <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate leading-tight">
+                        {isAdmin ? courses.length : ownedCourses.length}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate">
-                    {avgScore}
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-bold text-slate-500 block truncate">Điểm kiểm tra TB</span>
-                </div>
-              </div>
-              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-violet-700 min-w-0">
-                <span className="shrink-0">★</span>
-                <span className="truncate">Dựa trên bài nộp thực tế</span>
-              </div>
-            </div>
 
-            {/* Card 5: Tỷ lệ Chuyên cần (Amber Accent) */}
-            <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-amber-300 transition-all flex flex-col justify-between space-y-2.5 min-w-0">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
-                  <CheckCircle2 className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                {/* HÀNG 2 - HỘP 5: Giáo viên quản lý (Only for Admin) */}
+                {isAdmin && (
+                  <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-emerald-300 transition-all flex items-center min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 w-full">
+                      <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-emerald-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                        <UserCheck className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                      </div>
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                          Giáo viên quản lý
+                        </span>
+                        <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate leading-tight">
+                          {teacherCount}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* HÀNG 2 - HỘP 6: Học sinh toàn trường */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-blue-300 transition-all flex items-center min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-[#0B4D9C] text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Users className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        {isAdmin ? 'Học sinh toàn trường' : 'Tổng học sinh'}
+                      </span>
+                      <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate leading-tight">
+                        {studentCount}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate">
-                    {attendanceRate}
-                  </span>
-                  <span className="text-[11px] sm:text-xs font-bold text-slate-500 block truncate">Tỷ lệ Chuyên cần</span>
+
+                {/* HÀNG 2 - HỘP 7: Điểm kiểm tra TB */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-violet-300 transition-all flex items-center min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-violet-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <Award className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Điểm kiểm tra TB
+                      </span>
+                      <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate leading-tight">
+                        {avgScore}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* HÀNG 2 - HỘP 8: Tỷ lệ Chuyên cần */}
+                <div className="bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4.5 shadow-xs hover:shadow-md hover:border-amber-300 transition-all flex items-center min-w-0">
+                  <div className="flex items-center gap-3 min-w-0 w-full">
+                    <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl sm:rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm">
+                      <CheckCircle2 className="w-5 h-5 sm:w-5.5 sm:h-5.5" />
+                    </div>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <span className="text-[11px] font-bold text-slate-500 block truncate uppercase tracking-wide">
+                        Tỷ lệ Chuyên cần
+                      </span>
+                      <span className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight block truncate leading-tight">
+                        {attendanceRate}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </div>
-              <div className="pt-2 border-t border-slate-100 flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-amber-700 min-w-0">
-                <span className="shrink-0 text-amber-600">➔</span>
-                <span className="truncate">Tỷ lệ hoàn thành bài học thực tế</span>
-              </div>
-            </div>
-          </div>
+            );
+          })()}
         </>
       )}
 
@@ -1173,6 +1345,20 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
         courseId={selectedCourseId}
         courseTitle={selectedCourseTitle}
         onClose={() => setStatsOpen(false)}
+      />
+
+      <AdminDataManagementModal
+        isOpen={adminDataModalOpen}
+        onClose={() => {
+          setAdminDataModalOpen(false);
+          runDbMonitorCheck();
+        }}
+        currentUser={currentUser}
+        courses={courses}
+        onDataPurged={() => {
+          onRefreshCourses();
+          runDbMonitorCheck();
+        }}
       />
     </div>
   );

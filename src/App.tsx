@@ -37,6 +37,7 @@ import {
   hydrateStorageFromServer,
   getStoredNotifications,
   saveStoredCourses,
+  sortCoursesOldestFirst,
   getStoredEnrollments,
   saveStoredEnrollment,
   getStoredProgress,
@@ -229,8 +230,10 @@ export default function App() {
         const data = await res.json();
         if (data.success) {
           setIsServerConnected(true);
-          const apiCourses = (Array.isArray(data.courses) ? data.courses : [])
-            .filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01');
+          const apiCourses = sortCoursesOldestFirst(
+            (Array.isArray(data.courses) ? data.courses : [])
+              .filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01')
+          );
           setCourses(apiCourses);
           hydrateStorageFromServer({ ...data, accounts: { teachers: data.teachers || [], students: data.students || [] } });
 
@@ -427,7 +430,7 @@ export default function App() {
 
     // Phục hồi từ bộ nhớ cục bộ thay vì xóa trắng
     const storedCourses = getStoredCourses();
-    if (storedCourses.length > 0) setCourses(storedCourses);
+    if (storedCourses.length > 0) setCourses(sortCoursesOldestFirst(storedCourses));
     if (cleanU) {
       setRegisteredIds(getUserLocalEnrollments(cleanU));
       setUserProgress(getUserLocalProgress(cleanU));
@@ -705,7 +708,9 @@ export default function App() {
       setBootSubMessage('Cập nhật nội dung khóa học, bài học và đề thi trực tuyến...');
 
       if (pulledData && Array.isArray(pulledData.courses)) {
-        const cleanCourses = pulledData.courses.filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01');
+        const cleanCourses = sortCoursesOldestFirst(
+          pulledData.courses.filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01')
+        );
         saveStoredCourses(cleanCourses);
         setCourses(cleanCourses);
         window.dispatchEvent(new Event('courses-updated'));
@@ -1071,10 +1076,14 @@ export default function App() {
 
       const activeC = courses.find((c) => c.courseId === activeLearningCourseId);
       const rawPassing = activeC?.quizConfig?.passingScore !== undefined ? Number(activeC.quizConfig.passingScore) : 80;
-      const p1Score = Number(activeC?.quizConfig?.p1?.totalScore || 0);
+      const p1Score = activeC?.quizConfig?.p1?.enabled !== false ? Number(activeC?.quizConfig?.p1?.totalScore || 0) : 0;
+      const p2Enabled = Boolean(activeC?.quizConfig?.p2?.enabled);
+      const p2ExplicitTotal = Number(activeC?.quizConfig?.p2?.totalScore || 0);
       const p2Count = Number(activeC?.quizConfig?.p2?.count || activeC?.quizConfig?.p2?.bank?.length || 0);
-      const p2Score = p2Count * (activeC?.quizConfig?.p2?.scores?.s4 || 1.0);
-      const p3Score = Number(activeC?.quizConfig?.p3?.totalScore || 0);
+      const p2Score = p2Enabled
+        ? (p2ExplicitTotal > 0 ? p2ExplicitTotal : p2Count * (activeC?.quizConfig?.p2?.scores?.s4 || 1.0))
+        : 0;
+      const p3Score = activeC?.quizConfig?.p3?.enabled ? Number(activeC?.quizConfig?.p3?.totalScore || 0) : 0;
       const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
       const passScore = (quizMaxPoints <= 10 && rawPassing > 10)
         ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
@@ -1281,12 +1290,10 @@ export default function App() {
       if (existingIdx >= 0) {
         const next = [...prev];
         next[existingIdx] = savedCourse;
-        return next;
+        return sortCoursesOldestFirst(next);
       }
-      return [savedCourse, ...prev];
+      return sortCoursesOldestFirst([...prev, savedCourse]);
     });
-
-
   };
 
   const activeCourse = courses.find((c) => c.courseId === activeLearningCourseId);
@@ -1669,6 +1676,7 @@ export default function App() {
               }}
               onStartLearning={handleStartLearning}
               onOpenCourseDetail={(id) => setDetailCourseId(id)}
+              onOpenSupabaseConfig={() => setAdminDataModalOpen(true)}
               notificationSubTab={notificationSubTab}
             />
           ) : activeTab === 'notifications' ? (

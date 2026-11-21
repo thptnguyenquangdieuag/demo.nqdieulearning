@@ -14,14 +14,37 @@ export function getSupabaseClient(): SupabaseClient | null {
   return clientInstance;
 }
 export function isSupabaseConfigured(){ const c=getStoredSupabaseConfig(); return Boolean(c.url&&c.anonKey&&c.url.startsWith('http')); }
-export async function checkSupabaseConnection(){
+export async function checkSupabaseConnection() {
   try {
-    const r=await fetch('/api/admin/cloud-sync',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'status'})});
-    const d=await r.json();
-    return {connected:Boolean(r.ok&&d.configured&&d.online),configured:Boolean(d?.configured),message:d.message||'',source:'server' as const};
-  }
-  catch(e:any){
-    return {connected:false,configured:false,message:e?.message||'Không thể kết nối Supabase',source:'none' as const};
+    const t0 = performance.now();
+    const r = await fetch('/api/admin/cloud-sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'status', lightweight: true }),
+    });
+    const fallbackMs = Math.max(1, Math.round(performance.now() - t0));
+    const d = await r.json();
+    const connected = Boolean(r.ok && d?.configured && d?.online);
+    const latencyMs: number | null = connected
+      ? (typeof d?.latencyMs === 'number' && d.latencyMs > 0 ? d.latencyMs : fallbackMs)
+      : null;
+    return {
+      connected,
+      configured: Boolean(d?.configured),
+      latencyMs,
+      provider: String(d?.provider || (connected ? 'Supabase PostgreSQL' : 'Bộ nhớ cục bộ (Local)')),
+      message: String(d?.message || ''),
+      source: 'server' as const,
+    };
+  } catch (e: any) {
+    return {
+      connected: false,
+      configured: false,
+      latencyMs: null as number | null,
+      provider: 'Bộ nhớ cục bộ (Local)',
+      message: e?.message || 'Không thể kết nối Supabase',
+      source: 'none' as const,
+    };
   }
 }
 export async function pushDataToSupabaseCloud(_payload:Record<string,any>){ return {success:false,message:'Không còn cơ chế snapshot/local sync; mọi mutation ghi trực tiếp vào Supabase.'}; }

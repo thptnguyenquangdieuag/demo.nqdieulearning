@@ -46,12 +46,13 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
   const [enableQuiz, setEnableQuiz] = useState(true);
   const [quizConfig, setQuizConfig] = useState<CourseQuizConfig>({
     enabled: true,
+    sourceMode: 'UPLOAD',
     durationMin: 15,
     maxAttempts: 1,
     passingScore: 80,
-    p1: { enabled: true, count: 0, totalScore: 0, bank: [] },
-    p2: { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-    p3: { enabled: false, count: 0, totalScore: 0, bank: [] },
+    p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
+    p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {} },
+    p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
   });
 
   const [certConfig, setCertConfig] = useState<CertificateConfig>({
@@ -210,16 +211,17 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       setEndDate(formatForDatetimeLocalInput(courseToEdit.endDate));
       setLessons(courseToEdit.lessons ? JSON.parse(JSON.stringify(courseToEdit.lessons)) : []);
       
-      const q = courseToEdit.quizConfig || {};
+      const q = courseToEdit.quizConfig || ({} as Partial<CourseQuizConfig>);
       setEnableQuiz(q.enabled !== false);
       setQuizConfig({
         enabled: q.enabled !== false,
+        sourceMode: q.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
         durationMin: q.durationMin || 15,
         maxAttempts: q.maxAttempts || 1,
         passingScore: q.passingScore !== undefined ? q.passingScore : 80,
-        p1: q.p1 || { enabled: true, count: 0, totalScore: 0, bank: [] },
-        p2: q.p2 || { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-        p3: q.p3 || { enabled: false, count: 0, totalScore: 0, bank: [] },
+        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p1 || {}) },
+        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, ...(q.p2 || {}) },
+        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p3 || {}) },
       });
 
       const cert = courseToEdit.certificateConfig || {};
@@ -261,12 +263,13 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       setEnableQuiz(true);
       setQuizConfig({
         enabled: true,
+        sourceMode: 'UPLOAD',
         durationMin: 15,
         maxAttempts: 1,
         passingScore: 80,
-        p1: { enabled: true, count: 0, totalScore: 0, bank: [] },
-        p2: { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-        p3: { enabled: false, count: 0, totalScore: 0, bank: [] },
+        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
+        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {} },
+        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
       });
 
       setCertConfig({
@@ -381,7 +384,84 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
   };
 
   const handleRemoveLesson = (idx: number) => {
-    setLessons(lessons.filter((_, i) => i !== idx));
+    const nextLessons = lessons.filter((_, i) => i !== idx);
+    setLessons(nextLessons);
+
+    const remapPart = <T extends { count: number; lessonCounts?: Record<number, number> }>(
+      part: T,
+      partKey: 'p1' | 'p2' | 'p3'
+    ): T => {
+      if (!part.lessonCounts) return part;
+      const nextCounts: Record<number, number> = {};
+      let sum = 0;
+      Object.entries(part.lessonCounts).forEach(([kStr, val]) => {
+        const k = Number(kStr);
+        if (k === idx || Number.isNaN(k)) return;
+        const targetIdx = k > idx ? k - 1 : k;
+        const avail = nextLessons[targetIdx]?.exerciseConfig?.[partKey]?.bank?.length || 0;
+        const clamped = Math.max(0, Math.min(avail, Number(val) || 0));
+        if (clamped > 0) {
+          nextCounts[targetIdx] = clamped;
+          sum += clamped;
+        }
+      });
+      return {
+        ...part,
+        lessonCounts: nextCounts,
+        count: quizConfig.sourceMode === 'REUSE_EXERCISES' ? sum : part.count,
+      };
+    };
+
+    setQuizConfig((prev) => ({
+      ...prev,
+      p1: remapPart(prev.p1, 'p1'),
+      p2: remapPart(prev.p2, 'p2'),
+      p3: remapPart(prev.p3, 'p3'),
+    }));
+  };
+
+  const getClampedPartReuseStats = (partKey: 'p1' | 'p2' | 'p3') => {
+    const countsMap = quizConfig[partKey]?.lessonCounts || {};
+    let totalSelected = 0;
+    let totalAvailable = 0;
+    const perLesson = lessons.map((l, idx) => {
+      const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
+      const requested = Number(countsMap[idx] || 0);
+      const clamped = Math.max(0, Math.min(avail, requested));
+      totalAvailable += avail;
+      totalSelected += clamped;
+      return { idx, title: l.title, avail, selected: clamped };
+    });
+    return { perLesson, totalSelected, totalAvailable };
+  };
+
+  const handleReuseLessonCountChange = (
+    partKey: 'p1' | 'p2' | 'p3',
+    lessonIdx: number,
+    rawVal: string,
+    maxAvail: number
+  ) => {
+    const parsed = parseInt(rawVal, 10);
+    const clamped = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxAvail, parsed));
+    setQuizConfig((prev) => {
+      const curPart = prev[partKey];
+      const nextCounts: Record<number, number> = {
+        ...(curPart.lessonCounts || {}),
+        [lessonIdx]: clamped,
+      };
+      const totalSelected = lessons.reduce((sum, l, i) => {
+        const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
+        return sum + Math.max(0, Math.min(avail, Number(nextCounts[i] || 0)));
+      }, 0);
+      return {
+        ...prev,
+        [partKey]: {
+          ...curPart,
+          lessonCounts: nextCounts,
+          count: totalSelected,
+        },
+      };
+    });
   };
 
   const handleLessonChange = (idx: number, field: keyof Lesson, value: any) => {
@@ -518,6 +598,28 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
 
     const finalCourseId = courseId || courseToEdit?.courseId || `KH_${Date.now()}`;
 
+    const sanitizeReusePart = <T extends { count: number; lessonCounts?: Record<number, number> }>(
+      part: T,
+      partKey: 'p1' | 'p2' | 'p3'
+    ): T => {
+      if (quizConfig.sourceMode !== 'REUSE_EXERCISES') return part;
+      const nextCounts: Record<number, number> = {};
+      let sum = 0;
+      lessons.forEach((l, i) => {
+        const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
+        const clamped = Math.max(0, Math.min(avail, Number(part.lessonCounts?.[i] || 0)));
+        if (clamped > 0) {
+          nextCounts[i] = clamped;
+          sum += clamped;
+        }
+      });
+      return {
+        ...part,
+        lessonCounts: nextCounts,
+        count: sum,
+      };
+    };
+
     const courseData: Course = {
       courseId: finalCourseId,
       title,
@@ -530,10 +632,15 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       lessons,
       quizConfig: {
         ...quizConfig,
+        sourceMode: quizConfig.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
         enabled: enableQuiz,
+        p1: sanitizeReusePart(quizConfig.p1, 'p1'),
+        p2: sanitizeReusePart(quizConfig.p2, 'p2'),
+        p3: sanitizeReusePart(quizConfig.p3, 'p3'),
       },
       certificateConfig: certConfig,
       onlineMeetingConfig,
+      createdAt: courseToEdit?.createdAt || new Date().toISOString(),
     };
 
     const payload = {
@@ -1466,312 +1573,576 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                   </div>
                 </div>
 
-                {/* Final Quiz Part 1 */}
-                <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="final_p1_enable"
-                      checked={quizConfig.p1.enabled}
-                      onChange={(e) =>
+                {/* 2 Options Mode Switcher */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                  <div className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Nguồn ngân hàng câu hỏi bài kiểm tra cuối khóa
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
                         setQuizConfig({
                           ...quizConfig,
-                          p1: { ...quizConfig.p1, enabled: e.target.checked },
+                          sourceMode: 'UPLOAD',
                         })
                       }
-                    />
-                    <label htmlFor="final_p1_enable" className="font-bold text-xs text-slate-800">
-                      Phần 1: Trắc nghiệm nhiều lựa chọn
-                    </label>
-                  </div>
-
-                  {quizConfig.p1.enabled && (
-                    <div className="space-y-2 pl-6">
-                      <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="number"
-                          placeholder="Số câu rút"
-                          value={quizConfig.p1.count || ''}
-                          onChange={(e) =>
-                            setQuizConfig({
-                              ...quizConfig,
-                              p1: { ...quizConfig.p1, count: parseInt(e.target.value) || 0 },
-                            })
-                          }
-                          className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
-                        />
-                        <input
-                          type="number"
-                          placeholder="Tổng điểm phần 1"
-                          value={quizConfig.p1.totalScore || ''}
-                          onChange={(e) =>
-                            setQuizConfig({
-                              ...quizConfig,
-                              p1: { ...quizConfig.p1, totalScore: parseFloat(e.target.value) || 0 },
-                            })
-                          }
-                          className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
-                        />
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
-                          <input
-                            type="file"
-                            accept=".docx"
-                            onChange={(e) => handleParseFinalWordFile(e, 1)}
-                            className="text-xs text-slate-500"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => downloadSampleWord(1)}
-                          className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        quizConfig.sourceMode !== 'REUSE_EXERCISES'
+                          ? 'bg-blue-50 border-blue-500 ring-2 ring-blue-500/15'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            quizConfig.sourceMode !== 'REUSE_EXERCISES'
+                              ? 'border-blue-600 bg-blue-600'
+                              : 'border-slate-400 bg-white'
+                          }`}
                         >
-                          <Download className="w-3 h-3" />
-                          Tải file Word mẫu
-                        </button>
+                          {quizConfig.sourceMode !== 'REUSE_EXERCISES' && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                          )}
+                        </span>
+                        <span className="font-bold text-xs text-slate-900">
+                          1. Tải lên mới
+                        </span>
                       </div>
-                      {p1Status && <div className="text-xs font-semibold text-emerald-600">{p1Status}</div>}
-                      {quizConfig.p1.bank.length > 0 && (
-                        <div className="text-xs text-slate-500">
-                          Ngân hàng hiện có: <b>{quizConfig.p1.bank.length}</b> câu
+                      <p className="text-[11px] text-slate-500 mt-1 pl-6">
+                        Tải lên file Word (.docx) ngân hàng đề riêng cho bài kiểm tra cuối khóa.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQuizConfig({
+                          ...quizConfig,
+                          sourceMode: 'REUSE_EXERCISES',
+                        })
+                      }
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        quizConfig.sourceMode === 'REUSE_EXERCISES'
+                          ? 'bg-indigo-50 border-indigo-500 ring-2 ring-indigo-500/15'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            quizConfig.sourceMode === 'REUSE_EXERCISES'
+                              ? 'border-indigo-600 bg-indigo-600'
+                              : 'border-slate-400 bg-white'
+                          }`}
+                        >
+                          {quizConfig.sourceMode === 'REUSE_EXERCISES' && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                          )}
+                        </span>
+                        <span className="font-bold text-xs text-slate-900">
+                          2. Dùng lại từ bài tập củng cố
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 pl-6">
+                        Chọn số câu cần lấy từ kho bài tập củng cố từng bài học, sinh đề ngẫu nhiên mỗi lượt thi.
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
+                {quizConfig.sourceMode !== 'REUSE_EXERCISES' ? (
+                  <>
+                    {/* OPTION 1: UPLOAD NEW WORD FILES */}
+                    {/* Final Quiz Part 1 */}
+                    <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          id="final_p1_enable"
+                          checked={quizConfig.p1.enabled}
+                          onChange={(e) =>
+                            setQuizConfig({
+                              ...quizConfig,
+                              p1: { ...quizConfig.p1, enabled: e.target.checked },
+                            })
+                          }
+                        />
+                        <label htmlFor="final_p1_enable" className="font-bold text-xs text-slate-800">
+                          Phần 1: Trắc nghiệm nhiều lựa chọn
+                        </label>
+                      </div>
+
+                      {quizConfig.p1.enabled && (
+                        <div className="space-y-2 pl-6">
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="number"
+                              placeholder="Số câu rút"
+                              value={quizConfig.p1.count || ''}
+                              onChange={(e) =>
+                                setQuizConfig({
+                                  ...quizConfig,
+                                  p1: { ...quizConfig.p1, count: parseInt(e.target.value) || 0 },
+                                })
+                              }
+                              className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
+                            />
+                            <input
+                              type="number"
+                              placeholder="Tổng điểm phần 1"
+                              value={quizConfig.p1.totalScore || ''}
+                              onChange={(e) =>
+                                setQuizConfig({
+                                  ...quizConfig,
+                                  p1: { ...quizConfig.p1, totalScore: parseFloat(e.target.value) || 0 },
+                                })
+                              }
+                              className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
+                              <input
+                                type="file"
+                                accept=".docx"
+                                onChange={(e) => handleParseFinalWordFile(e, 1)}
+                                className="text-xs text-slate-500"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadSampleWord(1)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
+                            >
+                              <Download className="w-3 h-3" />
+                              Tải file Word mẫu
+                            </button>
+                          </div>
+                          {p1Status && <div className="text-xs font-semibold text-emerald-600">{p1Status}</div>}
+                          {quizConfig.p1.bank.length > 0 && (
+                            <div className="text-xs text-slate-500">
+                              Ngân hàng hiện có: <b>{quizConfig.p1.bank.length}</b> câu
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
 
-                {/* Final Quiz Part 2 */}
-                <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="final_p2_enable"
-                      checked={quizConfig.p2.enabled}
-                      onChange={(e) =>
-                        setQuizConfig({
-                          ...quizConfig,
-                          p2: { ...quizConfig.p2, enabled: e.target.checked },
-                        })
-                      }
-                    />
-                    <label htmlFor="final_p2_enable" className="font-bold text-xs text-slate-800">
-                      Phần 2: Trắc nghiệm Đúng / Sai
-                    </label>
-                  </div>
-
-                  {quizConfig.p2.enabled && (
-                    <div className="space-y-2 pl-6">
-                      <input
-                        type="number"
-                        placeholder="Số câu rút"
-                        value={quizConfig.p2.count || ''}
-                        onChange={(e) =>
-                          setQuizConfig({
-                            ...quizConfig,
-                            p2: { ...quizConfig.p2, count: parseInt(e.target.value) || 0 },
-                          })
-                        }
-                        className="w-full px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
-                      />
-
-                      <div className="bg-slate-50/80 p-2.5 rounded-lg border border-slate-200/80 space-y-1.5">
-                        <div className="text-[11px] font-bold text-slate-700">Thang điểm chấm (cho 1 câu hỏi):</div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                          <div>
-                            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 1 ý</label>
-                            <input
-                              type="number"
-                              step="0.05"
-                              placeholder="0.1"
-                              value={quizConfig.p2.scores?.s1 !== undefined ? quizConfig.p2.scores.s1 : 0.1}
-                              onChange={(e) => {
-                                const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
-                                const val = parseFloat(e.target.value);
-                                setQuizConfig({
-                                  ...quizConfig,
-                                  p2: {
-                                    ...quizConfig.p2,
-                                    scores: { ...currentScores, s1: isNaN(val) ? 0 : val },
-                                  },
-                                });
-                              }}
-                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 2 ý</label>
-                            <input
-                              type="number"
-                              step="0.05"
-                              placeholder="0.25"
-                              value={quizConfig.p2.scores?.s2 !== undefined ? quizConfig.p2.scores.s2 : 0.25}
-                              onChange={(e) => {
-                                const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
-                                const val = parseFloat(e.target.value);
-                                setQuizConfig({
-                                  ...quizConfig,
-                                  p2: {
-                                    ...quizConfig.p2,
-                                    scores: { ...currentScores, s2: isNaN(val) ? 0 : val },
-                                  },
-                                });
-                              }}
-                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 3 ý</label>
-                            <input
-                              type="number"
-                              step="0.05"
-                              placeholder="0.5"
-                              value={quizConfig.p2.scores?.s3 !== undefined ? quizConfig.p2.scores.s3 : 0.5}
-                              onChange={(e) => {
-                                const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
-                                const val = parseFloat(e.target.value);
-                                setQuizConfig({
-                                  ...quizConfig,
-                                  p2: {
-                                    ...quizConfig.p2,
-                                    scores: { ...currentScores, s3: isNaN(val) ? 0 : val },
-                                  },
-                                });
-                              }}
-                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 4 ý</label>
-                            <input
-                              type="number"
-                              step="0.05"
-                              placeholder="1.0"
-                              value={quizConfig.p2.scores?.s4 !== undefined ? quizConfig.p2.scores.s4 : 1.0}
-                              onChange={(e) => {
-                                const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
-                                const val = parseFloat(e.target.value);
-                                setQuizConfig({
-                                  ...quizConfig,
-                                  p2: {
-                                    ...quizConfig.p2,
-                                    scores: { ...currentScores, s4: isNaN(val) ? 0 : val },
-                                  },
-                                });
-                              }}
-                              className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
-                            />
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
-                          <input
-                            type="file"
-                            accept=".docx"
-                            onChange={(e) => handleParseFinalWordFile(e, 2)}
-                            className="text-xs text-slate-500"
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => downloadSampleWord(2)}
-                          className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
-                        >
-                          <Download className="w-3 h-3" />
-                          Tải file Word mẫu
-                        </button>
-                      </div>
-                      {p2Status && <div className="text-xs font-semibold text-emerald-600">{p2Status}</div>}
-                      {quizConfig.p2.bank.length > 0 && (
-                        <div className="text-xs text-slate-500">
-                          Ngân hàng hiện có: <b>{quizConfig.p2.bank.length}</b> câu
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* Final Quiz Part 3 */}
-                <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      id="final_p3_enable"
-                      checked={quizConfig.p3.enabled}
-                      onChange={(e) =>
-                        setQuizConfig({
-                          ...quizConfig,
-                          p3: { ...quizConfig.p3, enabled: e.target.checked },
-                        })
-                      }
-                    />
-                    <label htmlFor="final_p3_enable" className="font-bold text-xs text-slate-800">
-                      Phần 3: Câu trả lời ngắn
-                    </label>
-                  </div>
-
-                  {quizConfig.p3.enabled && (
-                    <div className="space-y-2 pl-6">
-                      <div className="grid grid-cols-2 gap-2">
+                    {/* Final Quiz Part 2 */}
+                    <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
+                      <div className="flex items-center gap-2">
                         <input
-                          type="number"
-                          placeholder="Số câu rút"
-                          value={quizConfig.p3.count || ''}
+                          type="checkbox"
+                          id="final_p2_enable"
+                          checked={quizConfig.p2.enabled}
                           onChange={(e) =>
                             setQuizConfig({
                               ...quizConfig,
-                              p3: { ...quizConfig.p3, count: parseInt(e.target.value) || 0 },
+                              p2: { ...quizConfig.p2, enabled: e.target.checked },
                             })
                           }
-                          className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
                         />
-                        <input
-                          type="number"
-                          placeholder="Tổng điểm phần 3"
-                          value={quizConfig.p3.totalScore || ''}
-                          onChange={(e) =>
-                            setQuizConfig({
-                              ...quizConfig,
-                              p3: { ...quizConfig.p3, totalScore: parseFloat(e.target.value) || 0 },
-                            })
-                          }
-                          className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
-                        />
+                        <label htmlFor="final_p2_enable" className="font-bold text-xs text-slate-800">
+                          Phần 2: Trắc nghiệm Đúng / Sai
+                        </label>
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
+                      {quizConfig.p2.enabled && (
+                        <div className="space-y-2 pl-6">
                           <input
-                            type="file"
-                            accept=".docx"
-                            onChange={(e) => handleParseFinalWordFile(e, 3)}
-                            className="text-xs text-slate-500"
+                            type="number"
+                            placeholder="Số câu rút"
+                            value={quizConfig.p2.count || ''}
+                            onChange={(e) =>
+                              setQuizConfig({
+                                ...quizConfig,
+                                p2: { ...quizConfig.p2, count: parseInt(e.target.value) || 0 },
+                              })
+                            }
+                            className="w-full px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
                           />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => downloadSampleWord(3)}
-                          className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
-                        >
-                          <Download className="w-3 h-3" />
-                          Tải file Word mẫu
-                        </button>
-                      </div>
-                      {p3Status && <div className="text-xs font-semibold text-emerald-600">{p3Status}</div>}
-                      {quizConfig.p3.bank.length > 0 && (
-                        <div className="text-xs text-slate-500">
-                          Ngân hàng hiện có: <b>{quizConfig.p3.bank.length}</b> câu
+
+                          <div className="bg-slate-50/80 p-2.5 rounded-lg border border-slate-200/80 space-y-1.5">
+                            <div className="text-[11px] font-bold text-slate-700">Thang điểm chấm (cho 1 câu hỏi):</div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                              <div>
+                                <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 1 ý</label>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  placeholder="0.1"
+                                  value={quizConfig.p2.scores?.s1 !== undefined ? quizConfig.p2.scores.s1 : 0.1}
+                                  onChange={(e) => {
+                                    const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
+                                    const val = parseFloat(e.target.value);
+                                    setQuizConfig({
+                                      ...quizConfig,
+                                      p2: {
+                                        ...quizConfig.p2,
+                                        scores: { ...currentScores, s1: isNaN(val) ? 0 : val },
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 2 ý</label>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  placeholder="0.25"
+                                  value={quizConfig.p2.scores?.s2 !== undefined ? quizConfig.p2.scores.s2 : 0.25}
+                                  onChange={(e) => {
+                                    const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
+                                    const val = parseFloat(e.target.value);
+                                    setQuizConfig({
+                                      ...quizConfig,
+                                      p2: {
+                                        ...quizConfig.p2,
+                                        scores: { ...currentScores, s2: isNaN(val) ? 0 : val },
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 3 ý</label>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  placeholder="0.5"
+                                  value={quizConfig.p2.scores?.s3 !== undefined ? quizConfig.p2.scores.s3 : 0.5}
+                                  onChange={(e) => {
+                                    const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
+                                    const val = parseFloat(e.target.value);
+                                    setQuizConfig({
+                                      ...quizConfig,
+                                      p2: {
+                                        ...quizConfig.p2,
+                                        scores: { ...currentScores, s3: isNaN(val) ? 0 : val },
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
+                                />
+                              </div>
+                              <div>
+                                <label className="text-[10px] font-semibold text-slate-600 block mb-0.5">Đúng 4 ý</label>
+                                <input
+                                  type="number"
+                                  step="0.05"
+                                  placeholder="1.0"
+                                  value={quizConfig.p2.scores?.s4 !== undefined ? quizConfig.p2.scores.s4 : 1.0}
+                                  onChange={(e) => {
+                                    const currentScores = quizConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
+                                    const val = parseFloat(e.target.value);
+                                    setQuizConfig({
+                                      ...quizConfig,
+                                      p2: {
+                                        ...quizConfig.p2,
+                                        scores: { ...currentScores, s4: isNaN(val) ? 0 : val },
+                                      },
+                                    });
+                                  }}
+                                  className="w-full px-2 py-1 text-xs bg-white border border-slate-200 rounded-md font-medium text-slate-800"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
+                              <input
+                                type="file"
+                                accept=".docx"
+                                onChange={(e) => handleParseFinalWordFile(e, 2)}
+                                className="text-xs text-slate-500"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadSampleWord(2)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
+                            >
+                              <Download className="w-3 h-3" />
+                              Tải file Word mẫu
+                            </button>
+                          </div>
+                          {p2Status && <div className="text-xs font-semibold text-emerald-600">{p2Status}</div>}
+                          {quizConfig.p2.bank.length > 0 && (
+                            <div className="text-xs text-slate-500">
+                              Ngân hàng hiện có: <b>{quizConfig.p2.bank.length}</b> câu
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  )}
-                </div>
+
+                    {/* Final Quiz Part 3 */}
+                    <div className="p-3 bg-white border border-slate-200 rounded-lg space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          id="final_p3_enable"
+                          checked={quizConfig.p3.enabled}
+                          onChange={(e) =>
+                            setQuizConfig({
+                              ...quizConfig,
+                              p3: { ...quizConfig.p3, enabled: e.target.checked },
+                            })
+                          }
+                        />
+                        <label htmlFor="final_p3_enable" className="font-bold text-xs text-slate-800">
+                          Phần 3: Câu trả lời ngắn
+                        </label>
+                      </div>
+
+                      {quizConfig.p3.enabled && (
+                        <div className="space-y-2 pl-6">
+                          <div className="grid grid-cols-2 gap-2">
+                            <input
+                              type="number"
+                              placeholder="Số câu rút"
+                              value={quizConfig.p3.count || ''}
+                              onChange={(e) =>
+                                setQuizConfig({
+                                  ...quizConfig,
+                                  p3: { ...quizConfig.p3, count: parseInt(e.target.value) || 0 },
+                                })
+                              }
+                              className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
+                            />
+                            <input
+                              type="number"
+                              placeholder="Tổng điểm phần 3"
+                              value={quizConfig.p3.totalScore || ''}
+                              onChange={(e) =>
+                                setQuizConfig({
+                                  ...quizConfig,
+                                  p3: { ...quizConfig.p3, totalScore: parseFloat(e.target.value) || 0 },
+                                })
+                              }
+                              className="px-2.5 py-1 text-xs border border-slate-200 rounded-lg"
+                            />
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <label className="text-xs text-slate-600 font-medium shrink-0">Tải File Word (.docx):</label>
+                              <input
+                                type="file"
+                                accept=".docx"
+                                onChange={(e) => handleParseFinalWordFile(e, 3)}
+                                className="text-xs text-slate-500"
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => downloadSampleWord(3)}
+                              className="px-2.5 py-1 text-[11px] font-bold text-blue-700 hover:text-blue-800 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200 transition-colors shrink-0 flex items-center gap-1 shadow-sm"
+                            >
+                              <Download className="w-3 h-3" />
+                              Tải file Word mẫu
+                            </button>
+                          </div>
+                          {p3Status && <div className="text-xs font-semibold text-emerald-600">{p3Status}</div>}
+                          {quizConfig.p3.bank.length > 0 && (
+                            <div className="text-xs text-slate-500">
+                              Ngân hàng hiện có: <b>{quizConfig.p3.bank.length}</b> câu
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  /* OPTION 2: REUSE FROM LESSON EXERCISES */
+                  <div className="space-y-3">
+                    {(['p1', 'p2', 'p3'] as const).map((partKey) => {
+                      const partLabel =
+                        partKey === 'p1'
+                          ? 'Phần 1. Trắc nghiệm nhiều lựa chọn'
+                          : partKey === 'p2'
+                          ? 'Phần 2. Trắc nghiệm đúng sai'
+                          : 'Phần 3. Câu trả lời ngắn';
+                      const isPartEnabled =
+                        partKey === 'p1'
+                          ? quizConfig.p1.enabled
+                          : partKey === 'p2'
+                          ? quizConfig.p2.enabled
+                          : quizConfig.p3.enabled;
+                      const partTotalScore =
+                        partKey === 'p1'
+                          ? quizConfig.p1.totalScore
+                          : partKey === 'p2'
+                          ? quizConfig.p2.totalScore
+                          : quizConfig.p3.totalScore;
+                      const stats = getClampedPartReuseStats(partKey);
+
+                      return (
+                        <div key={partKey} className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                id={`reuse_${partKey}_enable`}
+                                checked={isPartEnabled}
+                                onChange={(e) => {
+                                  if (partKey === 'p1') {
+                                    setQuizConfig({ ...quizConfig, p1: { ...quizConfig.p1, enabled: e.target.checked } });
+                                  } else if (partKey === 'p2') {
+                                    setQuizConfig({ ...quizConfig, p2: { ...quizConfig.p2, enabled: e.target.checked } });
+                                  } else {
+                                    setQuizConfig({ ...quizConfig, p3: { ...quizConfig.p3, enabled: e.target.checked } });
+                                  }
+                                }}
+                              />
+                              <label htmlFor={`reuse_${partKey}_enable`} className="font-bold text-xs sm:text-sm text-slate-800 cursor-pointer">
+                                {partLabel}
+                              </label>
+                            </div>
+
+                            {isPartEnabled && (
+                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                Đã chọn: {stats.totalSelected} / {stats.totalAvailable} câu khả dụng
+                              </span>
+                            )}
+                          </div>
+
+                          {isPartEnabled && (
+                            <div className="space-y-3 pl-1 sm:pl-5">
+                              {/* Tổng điểm input for this part */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                    Tổng điểm {partKey === 'p1' ? 'Phần 1' : partKey === 'p2' ? 'Phần 2' : 'Phần 3'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.25"
+                                    placeholder={partKey === 'p2' ? 'VD: 4' : 'VD: 3'}
+                                    value={partTotalScore || ''}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value);
+                                      const safeVal = isNaN(val) ? 0 : Math.max(0, val);
+                                      if (partKey === 'p1') {
+                                        setQuizConfig({ ...quizConfig, p1: { ...quizConfig.p1, totalScore: safeVal } });
+                                      } else if (partKey === 'p2') {
+                                        setQuizConfig({ ...quizConfig, p2: { ...quizConfig.p2, totalScore: safeVal } });
+                                      } else {
+                                        setQuizConfig({ ...quizConfig, p3: { ...quizConfig.p3, totalScore: safeVal } });
+                                      }
+                                    }}
+                                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-bold text-blue-800 focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
+                                  />
+                                </div>
+                                <div className="text-[11px] text-slate-600 leading-relaxed">
+                                  {partKey === 'p2' ? (
+                                    <span>
+                                      Điểm mỗi câu tự chia đều theo Tổng điểm (đúng 1 ý: 10%, 2 ý: 25%, 3 ý: 50%, 4 ý: 100%). Nếu để trống/0 sẽ tính 1.0đ/câu.
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      Điểm mỗi câu tự chia đều bằng Tổng điểm ÷ Tổng số câu lấy từ các bài học.
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Lesson list with available bank size & requested count */}
+                              {lessons.length === 0 ? (
+                                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                                  Chưa có bài học nào trong môn học hiện tại. Vui lòng thêm bài học và tải lên câu hỏi trong mục <strong>Bài tập củng cố</strong> ở Phần 3 phía trên.
+                                </div>
+                              ) : (
+                                <div className="border border-slate-200 rounded-lg overflow-hidden divide-y divide-slate-200">
+                                  <div className="bg-slate-100/80 px-3 py-2 grid grid-cols-12 gap-2 text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                                    <div className="col-span-6">Bài học trong môn</div>
+                                    <div className="col-span-3 text-center">Kho khả dụng</div>
+                                    <div className="col-span-3 text-right">Số câu cần lấy</div>
+                                  </div>
+                                  {stats.perLesson.map((item) => (
+                                    <div
+                                      key={item.idx}
+                                      className="px-3 py-2 grid grid-cols-12 gap-2 items-center bg-white hover:bg-slate-50/70 transition-colors"
+                                    >
+                                      <div className="col-span-6 min-w-0">
+                                        <span className="text-xs font-semibold text-slate-800 block truncate" title={item.title || `Bài ${item.idx + 1}`}>
+                                          Bài {item.idx + 1}: {item.title?.trim() || '(Chưa đặt tên)'}
+                                        </span>
+                                      </div>
+                                      <div className="col-span-3 text-center">
+                                        <span
+                                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold border ${
+                                            item.avail > 0
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : 'bg-slate-100 text-slate-400 border-slate-200'
+                                          }`}
+                                        >
+                                          {item.avail} câu
+                                        </span>
+                                      </div>
+                                      <div className="col-span-3 flex items-center justify-end gap-1.5">
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          max={item.avail}
+                                          disabled={item.avail === 0}
+                                          placeholder="0"
+                                          value={item.selected > 0 ? item.selected : ''}
+                                          onChange={(e) =>
+                                            handleReuseLessonCountChange(partKey, item.idx, e.target.value, item.avail)
+                                          }
+                                          className="w-20 px-2 py-1 text-xs text-right font-bold bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                        />
+                                        <span className="text-[11px] text-slate-400 font-medium shrink-0">
+                                          /{item.avail}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Live summary of reused final quiz */}
+                    {(() => {
+                      const s1 = quizConfig.p1.enabled ? getClampedPartReuseStats('p1').totalSelected : 0;
+                      const s2 = quizConfig.p2.enabled ? getClampedPartReuseStats('p2').totalSelected : 0;
+                      const s3 = quizConfig.p3.enabled ? getClampedPartReuseStats('p3').totalSelected : 0;
+                      const totalQ = s1 + s2 + s3;
+                      const sc1 = quizConfig.p1.enabled ? Number(quizConfig.p1.totalScore || 0) : 0;
+                      const sc2 = quizConfig.p2.enabled
+                        ? (Number(quizConfig.p2.totalScore || 0) > 0
+                            ? Number(quizConfig.p2.totalScore || 0)
+                            : s2 * (quizConfig.p2.scores?.s4 || 1.0))
+                        : 0;
+                      const sc3 = quizConfig.p3.enabled ? Number(quizConfig.p3.totalScore || 0) : 0;
+                      const totalPts = Math.round((sc1 + sc2 + sc3) * 100) / 100;
+                      return (
+                        <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-indigo-900 font-medium">
+                            Hệ thống sẽ rút ngẫu nhiên đúng số câu đã chọn cho từng bài và đảo thứ tự đáp án mỗi lần học sinh thi.
+                          </span>
+                          <span className="font-extrabold text-indigo-800 bg-white px-2.5 py-1 rounded-lg border border-indigo-200 shrink-0">
+                            Tổng: {totalQ} câu • {totalPts} điểm
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2159,16 +2530,17 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
           setEndDate(formatForDatetimeLocalInput(prefilledCourse.endDate));
           setLessons(prefilledCourse.lessons ? JSON.parse(JSON.stringify(prefilledCourse.lessons)) : []);
 
-          const q = prefilledCourse.quizConfig || {};
+          const q = prefilledCourse.quizConfig || ({} as Partial<CourseQuizConfig>);
           setEnableQuiz(q.enabled !== false);
           setQuizConfig({
             enabled: q.enabled !== false,
+            sourceMode: q.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
             durationMin: q.durationMin || 15,
             maxAttempts: q.maxAttempts || 1,
             passingScore: q.passingScore !== undefined ? q.passingScore : 80,
-            p1: q.p1 || { enabled: true, count: 0, totalScore: 0, bank: [] },
-            p2: q.p2 || { enabled: false, count: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [] },
-            p3: q.p3 || { enabled: false, count: 0, totalScore: 0, bank: [] },
+            p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p1 || {}) },
+            p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, ...(q.p2 || {}) },
+            p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p3 || {}) },
           });
 
           const cert = prefilledCourse.certificateConfig || {};

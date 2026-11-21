@@ -655,10 +655,14 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
         });
 
   const finalQuizMaxScore = (() => {
-    const p1 = Number(course.quizConfig?.p1?.totalScore || 0);
+    const p1 = course.quizConfig?.p1?.enabled !== false ? Number(course.quizConfig?.p1?.totalScore || 0) : 0;
+    const p2Enabled = Boolean(course.quizConfig?.p2?.enabled);
+    const p2ExplicitTotal = Number(course.quizConfig?.p2?.totalScore || 0);
     const p2Count = Number(course.quizConfig?.p2?.count || course.quizConfig?.p2?.bank?.length || 0);
-    const p2Max = p2Count * (course.quizConfig?.p2?.scores?.s4 || 1.0);
-    const p3 = Number(course.quizConfig?.p3?.totalScore || 0);
+    const p2Max = p2Enabled
+      ? (p2ExplicitTotal > 0 ? p2ExplicitTotal : p2Count * (course.quizConfig?.p2?.scores?.s4 || 1.0))
+      : 0;
+    const p3 = course.quizConfig?.p3?.enabled ? Number(course.quizConfig?.p3?.totalScore || 0) : 0;
     const sum = p1 + p2Max + p3;
     return sum > 0 ? sum : 10;
   })();
@@ -764,11 +768,27 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
 
       if (detail.length === 0 && course.quizConfig) {
         const questions: ActiveQuizDetailResult[] = [];
-        if (course.quizConfig.p1?.bank?.length) {
-          const drawCount = course.quizConfig.p1.count || course.quizConfig.p1.bank.length;
+        const isReuseMode = course.quizConfig.sourceMode === 'REUSE_EXERCISES';
+        const collectReusePool = (partKey: 'p1' | 'p2' | 'p3') => {
+          const counts = course.quizConfig?.[partKey]?.lessonCounts || {};
+          const pool: any[] = [];
+          (course.lessons || []).forEach((l, lIdx) => {
+            const bank = l.exerciseConfig?.[partKey]?.bank || [];
+            const req = Math.max(0, Math.min(bank.length, Number(counts[lIdx] || 0)));
+            if (req > 0) pool.push(...bank.slice(0, req));
+          });
+          return pool;
+        };
+
+        const p1Source = isReuseMode ? collectReusePool('p1') : (course.quizConfig.p1?.bank || []);
+        const p2Source = isReuseMode ? collectReusePool('p2') : (course.quizConfig.p2?.bank || []);
+        const p3Source = isReuseMode ? collectReusePool('p3') : (course.quizConfig.p3?.bank || []);
+
+        if (course.quizConfig.p1?.enabled !== false && p1Source.length) {
+          const drawCount = isReuseMode ? p1Source.length : (course.quizConfig.p1.count || p1Source.length);
           const p1Tot = Number(course.quizConfig.p1.totalScore || 0) || ((course.quizConfig.p2?.enabled || course.quizConfig.p3?.enabled) ? 3 : 10);
           const perScore = drawCount > 0 ? p1Tot / drawCount : 1;
-          course.quizConfig.p1.bank.slice(0, drawCount).forEach((q: any, qIdx: number) => {
+          p1Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
             questions.push({
               part: 1,
               type: 'P1',
@@ -782,9 +802,11 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
             });
           });
         }
-        if (course.quizConfig.p2?.bank?.length) {
-          const drawCount = course.quizConfig.p2.count || course.quizConfig.p2.bank.length;
-          course.quizConfig.p2.bank.slice(0, drawCount).forEach((q: any, qIdx: number) => {
+        if (course.quizConfig.p2?.enabled && p2Source.length) {
+          const drawCount = isReuseMode ? p2Source.length : (course.quizConfig.p2.count || p2Source.length);
+          const p2Tot = Number(course.quizConfig.p2.totalScore || 0);
+          const p2MaxPerQ = p2Tot > 0 && drawCount > 0 ? (p2Tot / drawCount) : (course.quizConfig.p2?.scores?.s4 || 1.0);
+          p2Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
             questions.push({
               part: 2,
               type: 'P2',
@@ -793,17 +815,17 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
               options: q.options || {},
               correctMap: q.correctMap || {},
               scores: course.quizConfig.p2?.scores,
-              score: course.quizConfig.p2?.scores?.s4 || 1.0,
+              score: Math.round(p2MaxPerQ * 100) / 100,
               userAns: q.correctMap || {},
               isCorrect: true,
             });
           });
         }
-        if (course.quizConfig.p3?.bank?.length) {
-          const drawCount = course.quizConfig.p3.count || course.quizConfig.p3.bank.length;
+        if (course.quizConfig.p3?.enabled && p3Source.length) {
+          const drawCount = isReuseMode ? p3Source.length : (course.quizConfig.p3.count || p3Source.length);
           const p3Tot = Number(course.quizConfig.p3.totalScore || 0) || 3;
           const perScore = drawCount > 0 ? p3Tot / drawCount : 1;
-          course.quizConfig.p3.bank.slice(0, drawCount).forEach((q: any, qIdx: number) => {
+          p3Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
             questions.push({
               part: 3,
               type: 'P3',
@@ -979,6 +1001,15 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
     setInstructionModalOpen(true);
   };
 
+  const shuffleArray = <T,>(items: T[]): T[] => {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  };
+
   const startQuizSession = (
     qConfig: any,
     quizType: 'FINAL' | 'EXERCISE',
@@ -992,6 +1023,162 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
       return;
     }
 
+    const isReuseMode = quizType === 'FINAL' && qConfig?.sourceMode === 'REUSE_EXERCISES';
+    const questions: ActiveQuizQuestion[] = [];
+
+    const drawReuseQuestionsForPart = (partKey: 'p1' | 'p2' | 'p3') => {
+      const counts = qConfig?.[partKey]?.lessonCounts || {};
+      const collected: any[] = [];
+      (course.lessons || []).forEach((l, lIdx) => {
+        const bank = l.exerciseConfig?.[partKey]?.bank || [];
+        const requested = Math.max(0, Number(counts[lIdx] || 0));
+        const take = Math.min(requested, bank.length);
+        if (take > 0) {
+          collected.push(...shuffleArray(bank).slice(0, take));
+        }
+      });
+      return shuffleArray(collected);
+    };
+
+    // Part 1
+    if (qConfig.p1 && qConfig.p1.enabled) {
+      const drawP1 = isReuseMode
+        ? drawReuseQuestionsForPart('p1')
+        : (qConfig.p1.bank?.length
+            ? shuffleArray(qConfig.p1.bank).slice(0, qConfig.p1.count || qConfig.p1.bank.length)
+            : []);
+
+      if (drawP1.length > 0) {
+        const drawCount = drawP1.length;
+        let p1Total = Number(qConfig.p1.totalScore || 0);
+        if (p1Total <= 0) {
+          p1Total = (qConfig.p2?.enabled || qConfig.p3?.enabled) ? 3.0 : 10.0;
+        }
+        const perScore = p1Total / drawCount;
+
+        drawP1.forEach((q: any) => {
+          const origOptions = [
+            { key: 'A', text: q.options?.['A'] },
+            { key: 'B', text: q.options?.['B'] },
+            { key: 'C', text: q.options?.['C'] },
+            { key: 'D', text: q.options?.['D'] },
+          ].filter((o) => o.text !== undefined);
+
+          const shuffled = shuffleArray(origOptions);
+          const newOptions: Record<string, string> = {};
+          let newCorrect = 'A';
+
+          shuffled.forEach((opt, idx) => {
+            const label = String.fromCharCode(65 + idx);
+            newOptions[label] = opt.text;
+            if (opt.key === q.correct) newCorrect = label;
+          });
+
+          questions.push({
+            part: 1,
+            type: 'P1',
+            question: q.question,
+            options: newOptions,
+            correct: newCorrect,
+            score: perScore,
+          });
+        });
+      }
+    }
+
+    // Part 2
+    if (qConfig.p2 && qConfig.p2.enabled) {
+      const drawP2 = isReuseMode
+        ? drawReuseQuestionsForPart('p2')
+        : (qConfig.p2.bank?.length
+            ? shuffleArray(qConfig.p2.bank).slice(0, qConfig.p2.count || qConfig.p2.bank.length)
+            : []);
+
+      if (drawP2.length > 0) {
+        const p2ExplicitTotal = Number(qConfig.p2.totalScore || 0);
+        const baseScores = qConfig.p2.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
+        let effectiveScores = baseScores;
+        if (p2ExplicitTotal > 0) {
+          const perQMax = p2ExplicitTotal / drawP2.length;
+          const baseS4 = Number(baseScores.s4 || 1.0) || 1.0;
+          const r1 = (baseScores.s1 ?? 0.1) / baseS4;
+          const r2 = (baseScores.s2 ?? 0.25) / baseS4;
+          const r3 = (baseScores.s3 ?? 0.5) / baseS4;
+          effectiveScores = {
+            s1: Math.round(perQMax * r1 * 10000) / 10000,
+            s2: Math.round(perQMax * r2 * 10000) / 10000,
+            s3: Math.round(perQMax * r3 * 10000) / 10000,
+            s4: Math.round(perQMax * 10000) / 10000,
+          };
+        }
+
+        drawP2.forEach((q: any) => {
+          const origOptions = [
+            { key: 'A', text: q.options?.['A'], correctVal: q.correctMap?.['A'] },
+            { key: 'B', text: q.options?.['B'], correctVal: q.correctMap?.['B'] },
+            { key: 'C', text: q.options?.['C'], correctVal: q.correctMap?.['C'] },
+            { key: 'D', text: q.options?.['D'], correctVal: q.correctMap?.['D'] },
+          ].filter((o) => o.text !== undefined);
+
+          const shuffled = shuffleArray(origOptions);
+          const newOptions: Record<string, string> = {};
+          const newCorrectMap: Record<string, 'DUNG' | 'SAI'> = {};
+
+          shuffled.forEach((opt, idx) => {
+            const label = String.fromCharCode(65 + idx);
+            newOptions[label] = opt.text;
+            newCorrectMap[label] = opt.correctVal;
+          });
+
+          questions.push({
+            part: 2,
+            type: 'P2',
+            question: q.question,
+            options: newOptions,
+            correctMap: newCorrectMap,
+            scores: effectiveScores,
+          });
+        });
+      }
+    }
+
+    // Part 3
+    if (qConfig.p3 && qConfig.p3.enabled) {
+      const drawP3 = isReuseMode
+        ? drawReuseQuestionsForPart('p3')
+        : (qConfig.p3.bank?.length
+            ? shuffleArray(qConfig.p3.bank).slice(0, qConfig.p3.count || qConfig.p3.bank.length)
+            : []);
+
+      if (drawP3.length > 0) {
+        const drawCount = drawP3.length;
+        let p3Total = Number(qConfig.p3.totalScore || 0);
+        if (p3Total <= 0) {
+          p3Total = 3.0;
+        }
+        const perScore = p3Total / drawCount;
+
+        drawP3.forEach((q: any) => {
+          questions.push({
+            part: 3,
+            type: 'P3',
+            question: q.question,
+            correct: q.correct,
+            score: perScore,
+          });
+        });
+      }
+    }
+
+    if (questions.length === 0) {
+      alert(
+        quizType === 'FINAL'
+          ? 'Bài kiểm tra cuối khóa hiện chưa có câu hỏi nào. Vui lòng báo giáo viên kiểm tra lại cấu hình ngân hàng câu hỏi!'
+          : 'Bài tập củng cố này hiện chưa có câu hỏi nào.'
+      );
+      return;
+    }
+
     setActiveQuizContext({ type: quizType, lessonIdx, config: qConfig });
     setIsQuizActive(true);
     setIsQuizSubmitting(false);
@@ -1000,102 +1187,6 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
     setAwayTimeSec(0);
     setIsUserAway(false);
     stopAwayTimer();
-
-    const questions: ActiveQuizQuestion[] = [];
-
-    // Part 1
-    if (qConfig.p1 && qConfig.p1.enabled && qConfig.p1.bank?.length) {
-      const drawCount = qConfig.p1.count || qConfig.p1.bank.length;
-      let p1Total = Number(qConfig.p1.totalScore || 0);
-      if (p1Total <= 0) {
-        p1Total = (qConfig.p2?.enabled || qConfig.p3?.enabled) ? 3.0 : 10.0;
-      }
-      const perScore = drawCount > 0 ? (p1Total / drawCount) : 1.0;
-      const drawP1 = [...qConfig.p1.bank].sort(() => 0.5 - Math.random()).slice(0, drawCount);
-
-      drawP1.forEach((q) => {
-        const origOptions = [
-          { key: 'A', text: q.options['A'] },
-          { key: 'B', text: q.options['B'] },
-          { key: 'C', text: q.options['C'] },
-          { key: 'D', text: q.options['D'] },
-        ].filter((o) => o.text !== undefined);
-
-        const shuffled = [...origOptions].sort(() => 0.5 - Math.random());
-        const newOptions: Record<string, string> = {};
-        let newCorrect = 'A';
-
-        shuffled.forEach((opt, idx) => {
-          const label = String.fromCharCode(65 + idx);
-          newOptions[label] = opt.text;
-          if (opt.key === q.correct) newCorrect = label;
-        });
-
-        questions.push({
-          part: 1,
-          type: 'P1',
-          question: q.question,
-          options: newOptions,
-          correct: newCorrect,
-          score: perScore,
-        });
-      });
-    }
-
-    // Part 2
-    if (qConfig.p2 && qConfig.p2.enabled && qConfig.p2.bank?.length) {
-      const drawCount = qConfig.p2.count || qConfig.p2.bank.length;
-      const drawP2 = [...qConfig.p2.bank].sort(() => 0.5 - Math.random()).slice(0, drawCount);
-
-      drawP2.forEach((q) => {
-        const origOptions = [
-          { key: 'A', text: q.options['A'], correctVal: q.correctMap['A'] },
-          { key: 'B', text: q.options['B'], correctVal: q.correctMap['B'] },
-          { key: 'C', text: q.options['C'], correctVal: q.correctMap['C'] },
-          { key: 'D', text: q.options['D'], correctVal: q.correctMap['D'] },
-        ].filter((o) => o.text !== undefined);
-
-        const shuffled = [...origOptions].sort(() => 0.5 - Math.random());
-        const newOptions: Record<string, string> = {};
-        const newCorrectMap: Record<string, 'DUNG' | 'SAI'> = {};
-
-        shuffled.forEach((opt, idx) => {
-          const label = String.fromCharCode(65 + idx);
-          newOptions[label] = opt.text;
-          newCorrectMap[label] = opt.correctVal;
-        });
-
-        questions.push({
-          part: 2,
-          type: 'P2',
-          question: q.question,
-          options: newOptions,
-          correctMap: newCorrectMap,
-          scores: qConfig.p2.scores,
-        });
-      });
-    }
-
-    // Part 3
-    if (qConfig.p3 && qConfig.p3.enabled && qConfig.p3.bank?.length) {
-      const drawCount = qConfig.p3.count || qConfig.p3.bank.length;
-      let p3Total = Number(qConfig.p3.totalScore || 0);
-      if (p3Total <= 0) {
-        p3Total = 3.0;
-      }
-      const perScore = drawCount > 0 ? (p3Total / drawCount) : 1.0;
-      const drawP3 = [...qConfig.p3.bank].sort(() => 0.5 - Math.random()).slice(0, drawCount);
-
-      drawP3.forEach((q) => {
-        questions.push({
-          part: 3,
-          type: 'P3',
-          question: q.question,
-          correct: q.correct,
-          score: perScore,
-        });
-      });
-    }
 
     setActiveQuestions(questions);
     setUserAnswers({});
@@ -1118,23 +1209,41 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
   const quizP3 = questionsWithIndex.filter((q) => q.type === 'P3' || q.part === 3);
 
   const p1TotalScore =
-    activeQuizContext.config?.p1?.totalScore ||
-    quizP1.reduce((acc, q) => acc + (q.score || 0), 0);
+    quizP1.length > 0 && activeQuizContext.config?.p1?.enabled !== false
+      ? (activeQuizContext.config?.p1?.totalScore || quizP1.reduce((acc, q) => acc + (q.score || 0), 0))
+      : 0;
   const p2Scores = activeQuizContext.config?.p2?.scores || { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 };
   const p2MaxPerQ = p2Scores.s4 !== undefined ? p2Scores.s4 : 1.0;
-  const p2TotalScore = Math.round(quizP2.length * p2MaxPerQ * 100) / 100;
+  const p2ConfiguredTotal = Number(activeQuizContext.config?.p2?.totalScore || 0);
+  const p2TotalScore =
+    p2ConfiguredTotal > 0 && quizP2.length > 0
+      ? p2ConfiguredTotal
+      : Math.round(quizP2.length * p2MaxPerQ * 100) / 100;
   const p3TotalScore =
-    activeQuizContext.config?.p3?.totalScore ||
-    quizP3.reduce((acc, q) => acc + (q.score || 0), 0);
+    quizP3.length > 0 && activeQuizContext.config?.p3?.enabled
+      ? (activeQuizContext.config?.p3?.totalScore || quizP3.reduce((acc, q) => acc + (q.score || 0), 0))
+      : 0;
 
   const reviewWithIndex = reviewDetails.map((q, idx) => ({ ...q, globalIdx: idx }));
   const revP1 = reviewWithIndex.filter((q) => q.type === 'P1' || q.part === 1);
   const revP2 = reviewWithIndex.filter((q) => q.type === 'P2' || q.part === 2);
   const revP3 = reviewWithIndex.filter((q) => q.type === 'P3' || q.part === 3);
 
-  const calcP1Max = activeQuizContext.config?.p1?.totalScore || (quizP1.length > 0 ? quizP1 : revP1).reduce((acc, q) => acc + (q.score || 0), 0);
-  const calcP2Max = Math.round((quizP2.length > 0 ? quizP2.length : revP2.length) * p2MaxPerQ * 100) / 100;
-  const calcP3Max = activeQuizContext.config?.p3?.totalScore || (quizP3.length > 0 ? quizP3 : revP3).reduce((acc, q) => acc + (q.score || 0), 0);
+  const activeOrRevP1 = quizP1.length > 0 ? quizP1 : revP1;
+  const activeOrRevP3 = quizP3.length > 0 ? quizP3 : revP3;
+  const calcP1Max =
+    activeOrRevP1.length > 0 && activeQuizContext.config?.p1?.enabled !== false
+      ? (activeQuizContext.config?.p1?.totalScore || activeOrRevP1.reduce((acc, q) => acc + (q.score || 0), 0))
+      : 0;
+  const calcP2Count = quizP2.length > 0 ? quizP2.length : revP2.length;
+  const calcP2Max =
+    p2ConfiguredTotal > 0 && calcP2Count > 0 && activeQuizContext.config?.p2?.enabled !== false
+      ? p2ConfiguredTotal
+      : Math.round(calcP2Count * p2MaxPerQ * 100) / 100;
+  const calcP3Max =
+    activeOrRevP3.length > 0 && activeQuizContext.config?.p3?.enabled
+      ? (activeQuizContext.config?.p3?.totalScore || activeOrRevP3.reduce((acc, q) => acc + (q.score || 0), 0))
+      : 0;
   const totalQuizMaxPoints = Math.round((calcP1Max + calcP2Max + calcP3Max) * 100) / 100 || 100;
 
   const processQuizSubmission = async () => {

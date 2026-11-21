@@ -95,6 +95,7 @@ function isSupabaseConfigured(): boolean {
 
 let isSupabaseOnline = false;
 let lastSupabaseError: string | null = null;
+let lastSupabaseLatencyMs: number | null = null;
 let supabaseProbeInProgress = false;
 
 // Resilient fetch wrapper with safe timeout handling for Supabase requests
@@ -167,6 +168,7 @@ function getSupabase(): SupabaseClient {
 async function probeSupabaseConnection(): Promise<boolean> {
   if (!isSupabaseConfigured()) {
     isSupabaseOnline = false;
+    lastSupabaseLatencyMs = null;
     lastSupabaseError = "Chưa cấu hình biến môi trường SUPABASE_URL hoặc SUPABASE_SECRET_KEY/ANON_KEY";
     return false;
   }
@@ -174,12 +176,15 @@ async function probeSupabaseConnection(): Promise<boolean> {
   supabaseProbeInProgress = true;
 
   try {
-    // Attempt query with automatic retry
+    // Attempt query with automatic retry and measure direct latency to Supabase
     for (let i = 0; i < 2; i++) {
       try {
+        const tStart = performance.now();
         const { error: kvError } = await getSupabase().from("lms_kv").select("key").limit(1);
+        const elapsedMs = Math.max(1, Math.round(performance.now() - tStart));
         if (!kvError) {
           isSupabaseOnline = true;
+          lastSupabaseLatencyMs = elapsedMs;
           lastSupabaseError = null;
           return true;
         }
@@ -188,6 +193,7 @@ async function probeSupabaseConnection(): Promise<boolean> {
           continue;
         }
         isSupabaseOnline = false;
+        lastSupabaseLatencyMs = null;
         if (kvError.message && kvError.message.includes("exceed_egress_quota")) {
           lastSupabaseError = "Dự án Supabase đã vượt quá hạn mức băng thông miễn phí (exceed_egress_quota). Vui lòng nâng cấp gói hoặc gỡ giới hạn chi tiêu trong Supabase Dashboard.";
         } else {
@@ -206,6 +212,7 @@ async function probeSupabaseConnection(): Promise<boolean> {
     return isSupabaseOnline;
   } catch (err: any) {
     isSupabaseOnline = false;
+    lastSupabaseLatencyMs = null;
     lastSupabaseError = err?.message || String(err);
     console.warn("[Supabase Probe Exception]:", lastSupabaseError);
     return false;
@@ -311,9 +318,7 @@ app.get("/api/app-state", async (req, res) => {
               Object.entries(userQs).forEach(([cId, qData]: [string, any]) => {
                 if (qData && typeof qData === "object") {
                   const targetCourse = courses.find((c) => String(c.courseId) === String(cId));
-                  const quizPassingScore = targetCourse?.quizConfig?.passingScore !== undefined
-                    ? Number(targetCourse.quizConfig.passingScore)
-                    : 80;
+                  const { passingScore: quizPassingScore } = computeCourseQuizMaxAndPassing(targetCourse?.quizConfig);
                   const scoreVal = Number(qData.lastScore ?? qData.score ?? qData.quizScore ?? 0);
                   const isPassed = qData.passed !== undefined ? Boolean(qData.passed) : scoreVal >= quizPassingScore;
                   const normalizedQ = {
@@ -396,17 +401,7 @@ app.get("/api/app-state", async (req, res) => {
             };
           } else if (lessonKey === "QUIZ_SUBMITTED" || lessonKey === "QUIZ") {
             const targetCourse = courses.find((c) => String(c.courseId) === String(cId));
-            const rawPassing = targetCourse?.quizConfig?.passingScore !== undefined
-              ? Number(targetCourse.quizConfig.passingScore)
-              : 80;
-            const p1Score = Number(targetCourse?.quizConfig?.p1?.totalScore || 0);
-            const p2Count = Number(targetCourse?.quizConfig?.p2?.count || targetCourse?.quizConfig?.p2?.bank?.length || 0);
-            const p2Score = p2Count * (targetCourse?.quizConfig?.p2?.scores?.s4 || 1.0);
-            const p3Score = Number(targetCourse?.quizConfig?.p3?.totalScore || 0);
-            const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
-            const quizPassingScore = (quizMaxPoints <= 10 && rawPassing > 10)
-              ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
-              : rawPassing;
+            const { passingScore: quizPassingScore } = computeCourseQuizMaxAndPassing(targetCourse?.quizConfig);
 
             const scoreVal = typeof progressObj === "object" && progressObj !== null
               ? Number(progressObj.lastScore ?? progressObj.score ?? progressObj.quizScore ?? 0)
@@ -735,6 +730,7 @@ app.get("/api/server-info", async (_req, res) => {
         status: isSupabaseConfigured() && isSupabaseOnline ? "CONNECTED" : (isSupabaseConfigured() ? "ERROR" : "NOT_CONFIGURED"),
         configured: isSupabaseConfigured(),
         online: isSupabaseConfigured() && isSupabaseOnline,
+        latencyMs: isSupabaseConfigured() && isSupabaseOnline ? lastSupabaseLatencyMs : null,
         type: isSupabaseConfigured() ? "Supabase Cloud (PostgreSQL)" : "In-Memory Store (Mock)",
         storageEngine: isSupabaseConfigured() && isSupabaseOnline ? "Supabase Cloud" : "In-Memory Fallback",
         cachedEntriesCount: 0,
@@ -886,18 +882,93 @@ async function cleanupDemoDataFromSupabase() {
   }
 }
 
+function getCourseSortTimestamp(course: any): number {
+  if (!course) return 0;
+  if (course.createdAt) {
+    const t = Date.parse(String(course.createdAt));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  const id = String(course.courseId || "");
+  const epochMatch = id.match(/(?:KH_|COURSE_)(\d{12,15})/i);
+  if (epochMatch) {
+    const t = Number(epochMatch[1]);
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  const crsMatch = id.match(/CRS-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/i);
+  if (crsMatch) {
+    const t = Date.UTC(
+      Number(crsMatch[1]),
+      Number(crsMatch[2]) - 1,
+      Number(crsMatch[3]),
+      Number(crsMatch[4]),
+      Number(crsMatch[5]),
+      Number(crsMatch[6])
+    );
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  if (course.created_at) {
+    const t = Date.parse(String(course.created_at));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  if (course.updatedAt) {
+    const t = Date.parse(String(course.updatedAt));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  return 0;
+}
+
+function computeCourseQuizMaxAndPassing(qc: any): { maxPoints: number; passingScore: number } {
+  const rawPassing = qc?.passingScore !== undefined ? Number(qc.passingScore) : 80;
+  const p1Score = qc?.p1?.enabled !== false ? Number(qc?.p1?.totalScore || 0) : 0;
+  const p2Enabled = Boolean(qc?.p2?.enabled);
+  const p2ExplicitTotal = Number(qc?.p2?.totalScore || 0);
+  const p2Count = Number(qc?.p2?.count || qc?.p2?.bank?.length || 0);
+  const p2Score = p2Enabled
+    ? (p2ExplicitTotal > 0 ? p2ExplicitTotal : p2Count * (qc?.p2?.scores?.s4 || 1.0))
+    : 0;
+  const p3Score = qc?.p3?.enabled ? Number(qc?.p3?.totalScore || 0) : 0;
+  const maxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
+  const passingScore = (maxPoints <= 10 && rawPassing > 10)
+    ? Math.round(((rawPassing / 100) * maxPoints) * 10) / 10
+    : rawPassing;
+  return { maxPoints, passingScore };
+}
+
+function sortCoursesOldestFirst<T>(courses: T[]): T[] {
+  return [...(courses || [])].sort((a, b) => {
+    const ta = getCourseSortTimestamp(a);
+    const tb = getCourseSortTimestamp(b);
+    if (ta !== tb) return ta - tb;
+    return String((a as any)?.courseId || "").localeCompare(String((b as any)?.courseId || ""));
+  });
+}
+
 async function readFsDoc<T>(docName: string, fallback: T): Promise<T> {
   if (isSupabaseConfigured()) {
     try {
       if (docName === "courses") {
-        const { data, error } = await getSupabase()
+        let { data, error } = await getSupabase()
           .from("lms_courses")
-          .select("course_id, data, updated_at")
-          .order("updated_at", { ascending: false });
+          .select("course_id, data, created_at, updated_at")
+          .order("created_at", { ascending: true });
+        if (error) {
+          const retry = await getSupabase()
+            .from("lms_courses")
+            .select("course_id, data, updated_at")
+            .order("updated_at", { ascending: true });
+          data = retry.data as any;
+          error = retry.error;
+        }
         if (!error && data !== null && data !== undefined) {
-          const cleanCourses = (data || [])
-            .map((r: any) => r.data)
-            .filter((c: any) => c && c.courseId && c.courseId !== "course_demo_01");
+          const cleanCourses = sortCoursesOldestFirst(
+            (data || [])
+              .map((r: any) =>
+                r?.data && typeof r.data === "object"
+                  ? { ...r.data, createdAt: r.data.createdAt || r.created_at }
+                  : r?.data
+              )
+              .filter((c: any) => c && c.courseId && c.courseId !== "course_demo_01")
+          );
           return { items: cleanCourses } as T;
         }
       } else if (ALLOWED_KV_KEYS.has(docName)) {
@@ -1266,7 +1337,7 @@ async function getDb(): Promise<DbSchema> {
   return {
     teachers: rawTeachers.filter((t: any) => t && !DEMO_ACCOUNT_IDS.has(String(t.idUser || "").toLowerCase())),
     students: rawStudents.filter((s: any) => s && !DEMO_ACCOUNT_IDS.has(String(s.idUser || "").toLowerCase())),
-    courses: rawCourses.filter((c: any) => c && c.courseId && c.courseId !== "course_demo_01"),
+    courses: sortCoursesOldestFirst(rawCourses.filter((c: any) => c && c.courseId && c.courseId !== "course_demo_01")),
     pendingRegistrations: safeArray(pendingDoc),
     resetPasswordRequests: safeArray(resetReqDoc),
     enrollments: Array.from(enrollMap.values()),
@@ -1465,12 +1536,28 @@ app.get("/api/lms-data/bootstrap", async (_req, res) => {
     const { data: rows, error } = await getSupabase().from("lms_kv").select("key,data").in("key", keys);
     if (error) throw error;
     const map: any = Object.fromEntries((rows || []).map((r:any)=>[r.key,r.data]));
-    const { data: courses, error: cErr } = await getSupabase().from("lms_courses").select("course_id,data,updated_at").order("updated_at",{ascending:false});
+    let { data: courses, error: cErr } = await getSupabase()
+      .from("lms_courses")
+      .select("course_id,data,created_at,updated_at")
+      .order("created_at",{ascending:true});
+    if (cErr) {
+      const retry = await getSupabase()
+        .from("lms_courses")
+        .select("course_id,data,updated_at")
+        .order("updated_at",{ascending:true});
+      courses = retry.data as any;
+      cErr = retry.error;
+    }
     if (cErr) throw cErr;
     const unwrap=(x:any)=>Array.isArray(x)?x:(Array.isArray(x?.items)?x.items:Array.isArray(x?.payload)?x.payload:[]);
+    const sortedCourses = sortCoursesOldestFirst(
+      (courses||[])
+        .map((r:any)=> r?.data && typeof r.data === "object" ? { ...r.data, createdAt: r.data.createdAt || r.created_at } : r?.data)
+        .filter((c:any)=> c && c.courseId && c.courseId !== "course_demo_01")
+    );
     return res.json({ success:true, accounts:map.accounts||{teachers:[],students:[]}, admin:map.admin_profile||null,
       pendingRegistrations:unwrap(map.pendingRegistrations), resetPasswordRequests:unwrap(map.resetPasswordRequests),
-      courses:(courses||[]).map((r:any)=>r.data).filter(Boolean), enrollments:unwrap(map.enrollments), progress:unwrap(map.progress),
+      courses:sortedCourses, enrollments:unwrap(map.enrollments), progress:unwrap(map.progress),
       certificates:unwrap(map.certificates), qaQuestions:unwrap(map.qa_questions), notifications:unwrap(map.notifications),
       schoolNotices:unwrap(map.school_notices), dailyStudyLog:map.daily_study_log?.payload||map.daily_study_log||{},
       unlockedBadges:map.unlocked_badges||{}, seenCertificates:map.seen_certificates||{},
@@ -2234,9 +2321,7 @@ app.get("/api/courses", async (req, res) => {
           Object.entries(userQs).forEach(([cId, qData]: [string, any]) => {
             if (qData && typeof qData === "object") {
               const targetCourse = courses.find((c) => String(c.courseId) === String(cId));
-              const quizPassingScore = targetCourse?.quizConfig?.passingScore !== undefined
-                ? Number(targetCourse.quizConfig.passingScore)
-                : 80;
+              const { passingScore: quizPassingScore } = computeCourseQuizMaxAndPassing(targetCourse?.quizConfig);
               const scoreVal = Number(qData.lastScore ?? qData.score ?? qData.quizScore ?? 0);
               const isPassed = qData.passed !== undefined ? Boolean(qData.passed) : scoreVal >= quizPassingScore;
               const normalizedQ = {
@@ -2305,9 +2390,7 @@ app.get("/api/courses", async (req, res) => {
             quizStatus[cId] = { attempts: 0, lastScore: 0, passed: false, status: "CHƯA ĐẠT", violations: 0 };
           }
           const targetCourse = courses.find((c) => String(c.courseId) === String(cId));
-          const quizPassingScore = targetCourse?.quizConfig?.passingScore !== undefined
-            ? Number(targetCourse.quizConfig.passingScore)
-            : 80;
+          const { passingScore: quizPassingScore } = computeCourseQuizMaxAndPassing(targetCourse?.quizConfig);
 
           const scoreVal = typeof progressObj === "object" && progressObj !== null
             ? Number(progressObj.lastScore ?? progressObj.score ?? progressObj.quizScore ?? 0)
@@ -2444,10 +2527,12 @@ app.post(["/api/courses", "/api/courses/save"], async (req, res) => {
         practiceConfig: courseData.practiceConfig || existingCourse.practiceConfig || {},
         certificateConfig: courseData.certificateConfig || existingCourse.certificateConfig || {},
         onlineMeetingConfig: courseData.onlineMeetingConfig !== undefined ? courseData.onlineMeetingConfig : existingCourse.onlineMeetingConfig,
+        createdAt: existingCourse.createdAt || courseData.createdAt || existingCourse.updatedAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
       nextItems[existingIdx] = savedCourse;
+      nextItems = sortCoursesOldestFirst(nextItems);
     } else {
       savedCourse = {
         courseId: requestedCourseId,
@@ -2470,11 +2555,11 @@ app.post(["/api/courses", "/api/courses/save"], async (req, res) => {
         status: "MO_DANG_KY",
         authorId: courseData.authorId || authorId,
         authorName: courseData.authorName || authorName,
-        createdAt: new Date().toISOString(),
+        createdAt: courseData.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
 
-      nextItems = [savedCourse, ...currentItems];
+      nextItems = sortCoursesOldestFirst([...currentItems, savedCourse]);
     }
 
     // AUTHORITATIVE persistence: Save directly to Supabase lms_courses for this single course
@@ -2791,17 +2876,7 @@ app.post("/api/progress", async (req, res) => {
         : (typeof parsedProgress === "object" && parsedProgress?.firstScore !== undefined ? Number(parsedProgress.firstScore) : scoreVal);
 
       const course = (db.courses || []).find((c: any) => String(c.courseId) === cId);
-      const rawPassing = course?.quizConfig?.passingScore !== undefined
-        ? Number(course.quizConfig.passingScore)
-        : 80;
-      const p1Score = Number(course?.quizConfig?.p1?.totalScore || 0);
-      const p2Count = Number(course?.quizConfig?.p2?.count || course?.quizConfig?.p2?.bank?.length || 0);
-      const p2Score = p2Count * (course?.quizConfig?.p2?.scores?.s4 || 1.0);
-      const p3Score = Number(course?.quizConfig?.p3?.totalScore || 0);
-      const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
-      const quizPassingScore = (quizMaxPoints <= 10 && rawPassing > 10)
-        ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
-        : rawPassing;
+      const { passingScore: quizPassingScore } = computeCourseQuizMaxAndPassing(course?.quizConfig);
 
       const isPassed = typeof parsedProgress === "object" && parsedProgress?.passed !== undefined
         ? Boolean(parsedProgress.passed)
@@ -3255,17 +3330,7 @@ app.get("/api/teacher/stats/:courseId", async (req, res) => {
   ) || (db.courses || []).find((c) => c.courseId === courseId);
 
   // Compute effective passing score
-  let rawPassing = course?.quizConfig?.passingScore !== undefined
-    ? Number(course.quizConfig.passingScore)
-    : 80;
-  const p1Score = Number(course?.quizConfig?.p1?.totalScore || 0);
-  const p2Count = Number(course?.quizConfig?.p2?.count || course?.quizConfig?.p2?.bank?.length || 0);
-  const p2Score = p2Count * (course?.quizConfig?.p2?.scores?.s4 || 1.0);
-  const p3Score = Number(course?.quizConfig?.p3?.totalScore || 0);
-  const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
-  const passingScore = (quizMaxPoints <= 10 && rawPassing > 10)
-    ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
-    : rawPassing;
+  const { passingScore } = computeCourseQuizMaxAndPassing(course?.quizConfig);
 
   const qsDoc = (await readFsDoc<any>("quiz_status", {})) || {};
 
@@ -3557,15 +3622,7 @@ app.get("/api/reports/lms-analytics", async (req, res) => {
       const targetCourseId = String(courseId).trim().toLowerCase();
       const totalLessons = (c.lessons || []).length;
       
-      let rawPassing = c?.quizConfig?.passingScore !== undefined ? Number(c.quizConfig.passingScore) : 80;
-      const p1Score = Number(c?.quizConfig?.p1?.totalScore || 0);
-      const p2Count = Number(c?.quizConfig?.p2?.count || c?.quizConfig?.p2?.bank?.length || 0);
-      const p2Score = p2Count * (c?.quizConfig?.p2?.scores?.s4 || 1.0);
-      const p3Score = Number(c?.quizConfig?.p3?.totalScore || 0);
-      const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
-      const passingScore = (quizMaxPoints <= 10 && rawPassing > 10)
-        ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
-        : rawPassing;
+      const { passingScore } = computeCourseQuizMaxAndPassing(c?.quizConfig);
 
       let cEnrolledCount = 0;
       let cSumProgress = 0;
@@ -3773,15 +3830,7 @@ app.get("/api/leaderboard/:courseId", async (req, res) => {
   const targetCourseId = String(courseId).trim().toLowerCase();
   const course = (db.courses || []).find((c) => String(c.courseId).trim().toLowerCase() === targetCourseId) || db.courses.find((c) => c.courseId === courseId);
   
-  let rawPassing = course?.quizConfig?.passingScore !== undefined ? Number(course.quizConfig.passingScore) : 80;
-  const p1Score = Number(course?.quizConfig?.p1?.totalScore || 0);
-  const p2Count = Number(course?.quizConfig?.p2?.count || course?.quizConfig?.p2?.bank?.length || 0);
-  const p2Score = p2Count * (course?.quizConfig?.p2?.scores?.s4 || 1.0);
-  const p3Score = Number(course?.quizConfig?.p3?.totalScore || 0);
-  const quizMaxPoints = (p1Score + p2Score + p3Score) > 0 ? (p1Score + p2Score + p3Score) : 10;
-  const passingScore = (quizMaxPoints <= 10 && rawPassing > 10)
-    ? Math.round(((rawPassing / 100) * quizMaxPoints) * 10) / 10
-    : rawPassing;
+  const { passingScore } = computeCourseQuizMaxAndPassing(course?.quizConfig);
 
   const qsDoc = (await readFsDoc<any>("quiz_status", {})) || {};
 
@@ -4290,6 +4339,23 @@ app.post("/api/sync-all", async (req, res) => {
 app.post("/api/admin/cloud-sync", async (req, res) => {
   try {
     const action = req.body?.action;
+    const lightweight = Boolean(req.body?.lightweight);
+
+    if (action === "status" && lightweight) {
+      const online = isSupabaseConfigured() ? await probeSupabaseConnection() : false;
+      return res.json({
+        success: true,
+        configured: isSupabaseConfigured(),
+        online: isSupabaseConfigured() ? online : false,
+        latencyMs: isSupabaseConfigured() && online ? lastSupabaseLatencyMs : null,
+        provider: isSupabaseConfigured() && online ? "Supabase PostgreSQL" : "Bộ nhớ cục bộ (Local)",
+        error: lastSupabaseError,
+        message: isSupabaseConfigured() && online
+          ? "Supabase là nguồn dữ liệu duy nhất của LMS."
+          : (lastSupabaseError || "Chưa kết nối máy chủ Supabase."),
+      });
+    }
+
     const db = await getDb();
 
     if (action === "google-sheets-get-all") {
@@ -4315,10 +4381,12 @@ app.post("/api/admin/cloud-sync", async (req, res) => {
       success: true,
       configured: isSupabaseConfigured(),
       online: isSupabaseConfigured() ? online : false,
-      provider: isSupabaseConfigured() && online ? "Supabase" : "In-Memory Store (Mock)",
+      latencyMs: isSupabaseConfigured() && online ? lastSupabaseLatencyMs : null,
+      provider: isSupabaseConfigured() && online ? "Supabase PostgreSQL" : "Bộ nhớ cục bộ (Local)",
+      error: lastSupabaseError,
       message: isSupabaseConfigured() && online
         ? "Supabase là nguồn dữ liệu duy nhất của LMS."
-        : "Chưa kết nối máy chủ Supabase.",
+        : (lastSupabaseError || "Chưa kết nối máy chủ Supabase."),
       counts: {
         courses: (db.courses || []).length,
         teachers: (db.teachers || []).length,
@@ -4333,8 +4401,10 @@ app.post("/api/admin/cloud-sync", async (req, res) => {
     return res.status(200).json({
       success: true,
       configured: isSupabaseConfigured(),
-      online: true,
-      message: err?.message || "In-Memory mode",
+      online: false,
+      latencyMs: null,
+      provider: "Bộ nhớ cục bộ (Local)",
+      message: err?.message || "Chế độ Bộ nhớ cục bộ (Local)",
     });
   }
 });

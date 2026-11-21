@@ -60,11 +60,13 @@ export interface QuizPartConfigP1 {
   count: number;
   totalScore: number;
   bank: QuizQuestionP1[];
+  lessonCounts?: Record<number, number>;
 }
 
 export interface QuizPartConfigP2 {
   enabled: boolean;
   count: number;
+  totalScore?: number;
   scores: {
     s1: number;
     s2: number;
@@ -72,6 +74,7 @@ export interface QuizPartConfigP2 {
     s4: number;
   };
   bank: QuizQuestionP2[];
+  lessonCounts?: Record<number, number>;
 }
 
 export interface QuizPartConfigP3 {
@@ -79,6 +82,7 @@ export interface QuizPartConfigP3 {
   count: number;
   totalScore: number;
   bank: QuizQuestionP3[];
+  lessonCounts?: Record<number, number>;
 }
 
 export interface LessonExerciseConfig {
@@ -102,6 +106,7 @@ export interface Lesson {
 
 export interface CourseQuizConfig {
   enabled: boolean;
+  sourceMode?: 'UPLOAD' | 'REUSE_EXERCISES';
   durationMin: number;
   maxAttempts: number;
   passingScore: number;
@@ -175,6 +180,8 @@ export interface Course {
   endDate?: string;
   authorId: string;
   authorName: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface LessonProgress {

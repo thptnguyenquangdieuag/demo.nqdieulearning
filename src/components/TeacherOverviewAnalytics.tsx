@@ -24,7 +24,6 @@ import {
   XAxis,
   YAxis,
   Tooltip,
-  ResponsiveContainer,
   PieChart,
   Pie,
   Cell,
@@ -33,6 +32,7 @@ import {
   Area,
   CartesianGrid,
 } from 'recharts';
+import { SafeChartContainer } from './SafeChartContainer';
 import {
   getStoredAccounts,
   getStoredProgress,
@@ -487,7 +487,7 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
       {/* 2. CHARTS SECTION (2 COLUMNS) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
         {/* CHART 1: TIẾN ĐỘ & TỶ LỆ HOÀN THÀNH THEO KHÓA HỌC */}
-        <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3 flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-slate-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-blue-50 text-blue-700 flex items-center justify-center shrink-0">
@@ -511,8 +511,8 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
               <p className="text-[11px] text-slate-400 mt-0.5">Tạo khóa học mới để bắt đầu theo dõi tiến độ</p>
             </div>
           ) : (
-            <div className="h-48 sm:h-52 w-full pt-1">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-48 sm:h-52 w-full pt-1 min-w-0">
+              <SafeChartContainer>
                 <BarChart
                   data={courseCompletionData}
                   margin={{ top: 10, right: 10, left: -20, bottom: 20 }}
@@ -558,13 +558,13 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
                   <Bar dataKey="Đã đăng ký" fill="#93C5FD" radius={[4, 4, 0, 0]} maxBarSize={28} />
                   <Bar dataKey="Đã hoàn thành" fill="#0B4D9C" radius={[4, 4, 0, 0]} maxBarSize={28} />
                 </BarChart>
-              </ResponsiveContainer>
+              </SafeChartContainer>
             </div>
           )}
         </div>
 
         {/* CHART 2: PHÂN BỐ ĐIỂM THI TRẮC NGHIỆM */}
-        <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3 flex flex-col justify-between">
+        <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3 flex flex-col justify-between min-w-0">
           <div className="flex items-center justify-between gap-3 pb-2.5 border-b border-slate-100">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
@@ -590,9 +590,9 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
               </p>
             </div>
           ) : (
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
-              <div className="h-48 w-full sm:w-1/2">
-                <ResponsiveContainer width="100%" height="100%">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1 min-w-0">
+              <div className="h-48 w-full sm:w-1/2 min-w-0">
+                <SafeChartContainer>
                   <PieChart>
                     <Pie
                       data={scoreDistributionData}
@@ -624,7 +624,7 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
                       }}
                     />
                   </PieChart>
-                </ResponsiveContainer>
+                </SafeChartContainer>
               </div>
 
               {/* Custom Legend breakdown list */}
@@ -654,7 +654,7 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
       </div>
 
       {/* 3. CHART 3: HOẠT ĐỘNG HỌC TẬP VÀ NỘP BÀI TRONG TUẦN */}
-      <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3">
+      <div className="bg-white rounded-2xl p-4 sm:p-4.5 border border-slate-200/90 shadow-2xs space-y-3 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-slate-100">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
@@ -671,8 +671,8 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
           </div>
         </div>
 
-        <div className="h-48 sm:h-52 w-full pt-1">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-48 sm:h-52 w-full pt-1 min-w-0">
+          <SafeChartContainer>
             <AreaChart
               data={weeklyActivityData}
               margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
@@ -734,7 +734,7 @@ export const TeacherOverviewAnalytics: React.FC<TeacherOverviewAnalyticsProps> =
                 fill="url(#colorQuizzes)"
               />
             </AreaChart>
-          </ResponsiveContainer>
+          </SafeChartContainer>
         </div>
       </div>
 

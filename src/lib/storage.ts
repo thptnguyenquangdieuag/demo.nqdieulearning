@@ -126,7 +126,9 @@ export function hydrateStorageFromServer(payload: any): void {
   if (Array.isArray(payload.pendingRegistrations)) cache.pendingRegistrations = payload.pendingRegistrations;
   if (Array.isArray(payload.resetPasswordRequests)) cache.resetPasswordRequests = payload.resetPasswordRequests;
   if (Array.isArray(payload.courses)) {
-    cache.courses = payload.courses.filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01');
+    cache.courses = sortCoursesOldestFirst(
+      payload.courses.filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01')
+    );
   }
   if (Array.isArray(payload.enrollments)) {
     const e: Record<string,string[]> = {};
@@ -228,9 +230,55 @@ export function getStoredPasswords(){ return cache.passwords; }
 export function saveStoredPassword(idUser:string,newPass:string){ cache.passwords[String(idUser).toLowerCase()]=newPass; persistAsync('passwords',cache.passwords); }
 export function resetStoredPassword(idUser:string){ delete cache.passwords[String(idUser).toLowerCase()]; persistAsync('passwords',cache.passwords); }
 
+export function getCourseSortTimestamp(course: any): number {
+  if (!course) return 0;
+  if (course.createdAt) {
+    const t = Date.parse(String(course.createdAt));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  const id = String(course.courseId || '');
+  const epochMatch = id.match(/(?:KH_|COURSE_)(\d{12,15})/i);
+  if (epochMatch) {
+    const t = Number(epochMatch[1]);
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  const crsMatch = id.match(/CRS-(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})/i);
+  if (crsMatch) {
+    const t = Date.UTC(
+      Number(crsMatch[1]),
+      Number(crsMatch[2]) - 1,
+      Number(crsMatch[3]),
+      Number(crsMatch[4]),
+      Number(crsMatch[5]),
+      Number(crsMatch[6])
+    );
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  if (course.created_at) {
+    const t = Date.parse(String(course.created_at));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  if (course.updatedAt) {
+    const t = Date.parse(String(course.updatedAt));
+    if (!Number.isNaN(t) && t > 0) return t;
+  }
+  return 0;
+}
+
+export function sortCoursesOldestFirst(courses: Course[]): Course[] {
+  return [...(courses || [])].sort((a, b) => {
+    const ta = getCourseSortTimestamp(a);
+    const tb = getCourseSortTimestamp(b);
+    if (ta !== tb) return ta - tb;
+    return String(a?.courseId || '').localeCompare(String(b?.courseId || ''));
+  });
+}
+
 export function getStoredCourses(){ return cache.courses; }
 export function saveStoredCourses(courses:Course[]){
-  const clean = (courses || []).filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01');
+  const clean = sortCoursesOldestFirst(
+    (courses || []).filter((c: any) => c && c.courseId && c.courseId !== 'course_demo_01')
+  );
   cache.courses=clean;
   persistAsync('courses',{items:clean});
   notify('courses-updated');
@@ -241,9 +289,9 @@ export function upsertCourseInLocalCache(course: Course) {
   if (existingIdx >= 0) {
     const next = [...cache.courses];
     next[existingIdx] = course;
-    cache.courses = next;
+    cache.courses = sortCoursesOldestFirst(next);
   } else {
-    cache.courses = [course, ...cache.courses];
+    cache.courses = sortCoursesOldestFirst([...cache.courses, course]);
   }
   notify('courses-updated');
 }

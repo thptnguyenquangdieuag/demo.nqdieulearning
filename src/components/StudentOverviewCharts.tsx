@@ -27,11 +27,11 @@ import {
   XAxis,
   YAxis,
   Tooltip,
-  ResponsiveContainer,
   AreaChart,
   Area,
   CartesianGrid,
 } from 'recharts';
+import { SafeChartContainer } from './SafeChartContainer';
 import {
   getStoredDailyStudyLog,
   getStoredProgress,
@@ -396,8 +396,8 @@ export const StudentOverviewCharts: React.FC<StudentOverviewChartsProps> = ({
         </div>
 
         {/* The Responsive Chart */}
-        <div className="h-48 sm:h-52 w-full pt-1">
-          <ResponsiveContainer width="100%" height="100%">
+        <div className="h-48 sm:h-52 w-full pt-1 min-w-0">
+          <SafeChartContainer>
             {chartType === 'BAR' ? (
               <BarChart data={chartData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
@@ -454,7 +454,7 @@ export const StudentOverviewCharts: React.FC<StudentOverviewChartsProps> = ({
                 />
               </AreaChart>
             )}
-          </ResponsiveContainer>
+          </SafeChartContainer>
         </div>
       </div>
 

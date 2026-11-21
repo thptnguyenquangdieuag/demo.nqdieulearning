@@ -48,8 +48,8 @@ import {
   CartesianGrid,
   Tooltip,
   Legend,
-  ResponsiveContainer,
 } from 'recharts';
+import { SafeChartContainer } from './SafeChartContainer';
 import { Course, User } from '../types';
 import { getStoredAccounts } from '../lib/storage';
 import { checkSupabaseConnection } from '../lib/supabaseClient';
@@ -696,7 +696,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
         {/* Charts Row 1: Memory Trend Area Chart & AI Quotas Chart */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Chart 1: RAM & Heap Timeline */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 min-w-0">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Cpu className="w-4 h-4 text-purple-600" />
@@ -709,8 +709,8 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
               </span>
             </div>
 
-            <div className="h-64 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full pt-2 min-w-0">
+              <SafeChartContainer>
                 <AreaChart
                   data={localMemoryTimeline.length > 0 ? localMemoryTimeline : [
                     { time: '18:00', heapUsedMb: 18.2, heapTotalMb: 32.0, rssMb: 110.5 },
@@ -776,7 +776,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
                     fill="url(#colorRss)"
                   />
                 </AreaChart>
-              </ResponsiveContainer>
+              </SafeChartContainer>
             </div>
 
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
@@ -792,7 +792,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
           </div>
 
           {/* Chart 2: AI Gemini Quotas & Utilization */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 min-w-0">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-amber-500" />
@@ -805,8 +805,8 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
               </span>
             </div>
 
-            <div className="h-64 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full pt-2 min-w-0">
+              <SafeChartContainer>
                 <BarChart
                   data={aiQuotaData}
                   layout="vertical"
@@ -850,7 +850,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
                     barSize={28}
                   />
                 </BarChart>
-              </ResponsiveContainer>
+              </SafeChartContainer>
             </div>
 
             <div className="pt-2 border-t border-slate-100 grid grid-cols-3 gap-2 text-center text-xs">
@@ -875,7 +875,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
         {/* Charts Row 2: Data Distribution Pie Chart & API Request Distribution */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* Chart 3: System Data Distribution Pie/Donut */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 min-w-0">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <PieIcon className="w-4 h-4 text-blue-600" />
@@ -888,8 +888,8 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
               </span>
             </div>
 
-            <div className="h-64 w-full flex items-center justify-center">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full flex items-center justify-center min-w-0">
+              <SafeChartContainer>
                 <PieChart>
                   <Pie
                     data={distributionData}
@@ -924,7 +924,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
                     wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }}
                   />
                 </PieChart>
-              </ResponsiveContainer>
+              </SafeChartContainer>
             </div>
 
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
@@ -934,7 +934,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
           </div>
 
           {/* Chart 4: API Endpoint Distribution Bar Chart */}
-          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3">
+          <div className="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm space-y-3 min-w-0">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <BarChart3 className="w-4 h-4 text-emerald-600" />
@@ -947,8 +947,8 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
               </span>
             </div>
 
-            <div className="h-64 w-full pt-2">
-              <ResponsiveContainer width="100%" height="100%">
+            <div className="h-64 w-full pt-2 min-w-0">
+              <SafeChartContainer>
                 <BarChart
                   data={endpointTrafficData}
                   margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
@@ -979,7 +979,7 @@ export const ServerManagementView: React.FC<ServerManagementViewProps> = ({
                     radius={[6, 6, 0, 0]}
                   />
                 </BarChart>
-              </ResponsiveContainer>
+              </SafeChartContainer>
             </div>
 
             <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">

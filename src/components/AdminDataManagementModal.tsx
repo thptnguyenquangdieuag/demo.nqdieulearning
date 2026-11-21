@@ -100,6 +100,7 @@ export const AdminDataManagementModal: React.FC<AdminDataManagementModalProps> =
   onDataPurged,
   isInline = false,
 }) => {
+  const isAdminUser = currentUser?.role === 'ADMIN';
   const [activeTab, setActiveTab] = useState<'supabase' | 'backup' | 'purge'>('supabase');
 
   // Purge state
@@ -356,6 +357,7 @@ VALUES ('SCHEMA_INITIALIZED', jsonb_build_object('status', 'SUCCESS', 'version',
 
   useEffect(() => {
     if (isOpen) {
+      setActiveTab('supabase');
       checkCloudStatus();
       const cfg = getStoredGoogleSheetsConfig();
       const effectiveUrl = cfg.appsScriptUrl || DEFAULT_APPS_SCRIPT_URL;
@@ -1254,22 +1256,24 @@ VALUES ('SCHEMA_INITIALIZED', jsonb_build_object('status', 'SUCCESS', 'version',
           <span>Sao lưu & Khôi phục (JSON)</span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            setActiveTab('purge');
-            setErrorMessage('');
-            setSuccessMessage('');
-          }}
-          className={`flex items-center gap-2 px-4 py-3 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-            activeTab === 'purge'
-              ? 'border-rose-600 text-rose-600 bg-white shadow-xs'
-              : 'border-transparent text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Trash2 className="w-4 h-4 text-rose-600" />
-          <span>Dọn dẹp & Xóa dữ liệu</span>
-        </button>
+        {isAdminUser && (
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('purge');
+              setErrorMessage('');
+              setSuccessMessage('');
+            }}
+            className={`flex items-center gap-2 px-4 py-3 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
+              activeTab === 'purge'
+                ? 'border-rose-600 text-rose-600 bg-white shadow-xs'
+                : 'border-transparent text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Trash2 className="w-4 h-4 text-rose-600" />
+            <span>Dọn dẹp & Xóa dữ liệu</span>
+          </button>
+        )}
       </div>
 
       {/* TAB 0: SUPABASE CLOUD DATABASE (PRIMARY) */}
