@@ -1649,6 +1649,7 @@ export default function App() {
             /* Learning & Exam Workspace View */
             <LearningWorkspace
               course={activeCourse}
+              allCourses={courses}
               currentUser={currentUser}
               userProgress={effectiveUserProgress}
               quizStatus={effectiveQuizStatus}
@@ -1837,6 +1838,7 @@ export default function App() {
       <CourseEditorModal
         isOpen={courseEditorOpen}
         courseToEdit={courseToEdit}
+        availableCourses={courses}
         currentUser={currentUser}
         onClose={() => {
           setCourseEditorOpen(false);

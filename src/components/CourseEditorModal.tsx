@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Course, Lesson, CourseQuizConfig, LessonExerciseConfig, User, CertificateConfig } from '../types';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Course, Lesson, CourseQuizConfig, LessonExerciseConfig, User, CertificateConfig, ExternalCourseReuseSelection } from '../types';
 import { parseDocxFile } from '../lib/docxParser';
-import { X, Plus, Trash2, CheckCircle2, AlertCircle, Save, BookOpen, FileCheck2, Download, Award, Upload, Eye, Image as ImageIcon, ExternalLink, Sparkles, Video, Globe, Link } from 'lucide-react';
+import { X, Plus, Trash2, CheckCircle2, AlertCircle, Save, BookOpen, FileCheck2, Download, Award, Upload, Eye, Image as ImageIcon, ExternalLink, Sparkles, Video, Globe, Link, Search, ChevronDown, ChevronRight, Layers } from 'lucide-react';
 import { CertificateView } from './CertificateView';
 import { TeacherAiModal } from './TeacherAiModal';
-import { getStoredCourses, saveStoredCourses, upsertCourseInLocalCache } from '../lib/storage';
+import { getStoredCourses, saveStoredCourses, upsertCourseInLocalCache, sortCoursesOldestFirst } from '../lib/storage';
 import { formatForDatetimeLocalInput } from '../lib/courseTime';
 
 import { notifySyncStatus } from './SyncNotificationToast';
@@ -12,6 +12,7 @@ import { notifySyncStatus } from './SyncNotificationToast';
 interface CourseEditorModalProps {
   isOpen?: boolean;
   courseToEdit: Course | null;
+  availableCourses?: Course[];
   currentUser: User | null;
   onClose: () => void;
   onSaveSuccess: (course?: Course) => void;
@@ -31,6 +32,7 @@ const defaultExerciseConfig: LessonExerciseConfig = {
 export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
   isOpen = true,
   courseToEdit,
+  availableCourses,
   currentUser,
   onClose,
   onSaveSuccess,
@@ -50,10 +52,13 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
     durationMin: 15,
     maxAttempts: 1,
     passingScore: 80,
-    p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
-    p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {} },
-    p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
+    p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {} },
+    p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, externalCourseCounts: {} },
+    p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {} },
   });
+  const [externalCourseSearch, setExternalCourseSearch] = useState('');
+  const [onlyMyExternalCourses, setOnlyMyExternalCourses] = useState(false);
+  const [expandedExternalCourses, setExpandedExternalCourses] = useState<Record<string, boolean>>({});
 
   const [certConfig, setCertConfig] = useState<CertificateConfig>({
     enabled: true,
@@ -83,6 +88,35 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
   const [p1Status, setP1Status] = useState('');
   const [p2Status, setP2Status] = useState('');
   const [p3Status, setP3Status] = useState('');
+
+  const createdCoursesPool = useMemo(() => {
+    const rawPool = availableCourses && availableCourses.length > 0 ? availableCourses : getStoredCourses();
+    const currentEditingId = String(courseId || courseToEdit?.courseId || '').trim();
+    return sortCoursesOldestFirst(
+      (rawPool || []).filter((c) => c && String(c.courseId || '').trim() !== currentEditingId)
+    );
+  }, [availableCourses, courseId, courseToEdit?.courseId, isOpen]);
+
+  const filteredCreatedCoursesPool = useMemo(() => {
+    const cleanQ = externalCourseSearch.trim().toLowerCase();
+    const cleanUserId = String(currentUser?.idUser || '').trim().toLowerCase();
+    const cleanUserName = String(currentUser?.hoTen || currentUser?.fullName || '').trim().toLowerCase();
+
+    return createdCoursesPool.filter((c) => {
+      if (onlyMyExternalCourses && currentUser) {
+        const cAuthorId = String(c.authorId || '').trim().toLowerCase();
+        const cAuthorName = String(c.authorName || '').trim().toLowerCase();
+        const isMine = cAuthorId ? cAuthorId === cleanUserId : (cleanUserName && cAuthorName === cleanUserName);
+        if (!isMine) return false;
+      }
+      if (cleanQ) {
+        const inTitle = String(c.title || '').toLowerCase().includes(cleanQ);
+        const inAuthor = String(c.authorName || '').toLowerCase().includes(cleanQ);
+        if (!inTitle && !inAuthor) return false;
+      }
+      return true;
+    });
+  }, [createdCoursesPool, externalCourseSearch, onlyMyExternalCourses, currentUser]);
 
   const compressCertificateImage = (
     file: File,
@@ -215,14 +249,22 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       setEnableQuiz(q.enabled !== false);
       setQuizConfig({
         enabled: q.enabled !== false,
-        sourceMode: q.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
+        sourceMode:
+          q.sourceMode === 'REUSE_EXERCISES'
+            ? 'REUSE_EXERCISES'
+            : q.sourceMode === 'REUSE_CREATED_COURSES'
+            ? 'REUSE_CREATED_COURSES'
+            : 'UPLOAD',
         durationMin: q.durationMin || 15,
         maxAttempts: q.maxAttempts || 1,
         passingScore: q.passingScore !== undefined ? q.passingScore : 80,
-        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p1 || {}) },
-        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, ...(q.p2 || {}) },
-        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p3 || {}) },
+        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p1 || {}) },
+        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p2 || {}) },
+        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p3 || {}) },
       });
+      setExternalCourseSearch('');
+      setOnlyMyExternalCourses(false);
+      setExpandedExternalCourses({});
 
       const cert = courseToEdit.certificateConfig || {};
       setCertConfig({
@@ -267,10 +309,13 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
         durationMin: 15,
         maxAttempts: 1,
         passingScore: 80,
-        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
-        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {} },
-        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {} },
+        p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {} },
+        p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, externalCourseCounts: {} },
+        p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {} },
       });
+      setExternalCourseSearch('');
+      setOnlyMyExternalCourses(false);
+      setExpandedExternalCourses({});
 
       setCertConfig({
         enabled: true,
@@ -464,6 +509,169 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
     });
   };
 
+  const computeExternalCoursePartStats = (
+    srcCourse: Course,
+    partKey: 'p1' | 'p2' | 'p3',
+    sel?: ExternalCourseReuseSelection
+  ) => {
+    const lessonsArr = srcCourse.lessons || [];
+    const perLesson = lessonsArr.map((l, idx) => {
+      const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
+      const reqLesson = Number(sel?.lessonCounts?.[idx] || 0);
+      const selectedLesson = Math.max(0, Math.min(avail, reqLesson));
+      return {
+        idx,
+        title: l.title,
+        avail,
+        selected: selectedLesson,
+      };
+    });
+    const totalAvail = perLesson.reduce((s, item) => s + item.avail, 0);
+    const hasLessonBreakdown = Boolean(
+      sel?.lessonCounts && Object.values(sel.lessonCounts).some((v) => Number(v) > 0)
+    );
+    const lessonSum = perLesson.reduce((s, item) => s + item.selected, 0);
+    const selected = hasLessonBreakdown
+      ? lessonSum
+      : Math.max(0, Math.min(totalAvail, Number(sel?.count || 0)));
+    const lessonsWithBank = perLesson.filter((x) => x.avail > 0).length;
+
+    return {
+      courseId: srcCourse.courseId,
+      title: srcCourse.title,
+      authorName: srcCourse.authorName,
+      totalAvail,
+      selected,
+      hasLessonBreakdown,
+      lessonsWithBank,
+      totalLessons: lessonsArr.length,
+      perLesson,
+    };
+  };
+
+  const getClampedExternalReuseStats = (partKey: 'p1' | 'p2' | 'p3') => {
+    const extMap = quizConfig[partKey]?.externalCourseCounts || {};
+    let totalSelected = 0;
+    let totalAvailable = 0;
+    const byCourseId: Record<string, ReturnType<typeof computeExternalCoursePartStats>> = {};
+
+    createdCoursesPool.forEach((srcCourse) => {
+      const stat = computeExternalCoursePartStats(srcCourse, partKey, extMap[srcCourse.courseId]);
+      totalSelected += stat.selected;
+      totalAvailable += stat.totalAvail;
+      byCourseId[srcCourse.courseId] = stat;
+    });
+
+    return {
+      totalSelected,
+      totalAvailable,
+      byCourseId,
+    };
+  };
+
+  const computeTotalSelectedFromExternalMap = (
+    partKey: 'p1' | 'p2' | 'p3',
+    extMap: Record<string, ExternalCourseReuseSelection>
+  ) => {
+    return createdCoursesPool.reduce((sum, srcCourse) => {
+      return sum + computeExternalCoursePartStats(srcCourse, partKey, extMap[srcCourse.courseId]).selected;
+    }, 0);
+  };
+
+  const handleExternalCourseCountChange = (
+    partKey: 'p1' | 'p2' | 'p3',
+    srcCourseId: string,
+    rawVal: string,
+    maxAvail: number
+  ) => {
+    const parsed = parseInt(rawVal, 10);
+    const clamped = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxAvail, parsed));
+    setQuizConfig((prev) => {
+      const curPart = prev[partKey];
+      const nextMap: Record<string, ExternalCourseReuseSelection> = {
+        ...(curPart.externalCourseCounts || {}),
+      };
+      if (clamped > 0) {
+        nextMap[srcCourseId] = { count: clamped };
+      } else {
+        delete nextMap[srcCourseId];
+      }
+      return {
+        ...prev,
+        [partKey]: {
+          ...curPart,
+          externalCourseCounts: nextMap,
+          count: computeTotalSelectedFromExternalMap(partKey, nextMap),
+        },
+      };
+    });
+  };
+
+  const handleExternalLessonCountChange = (
+    partKey: 'p1' | 'p2' | 'p3',
+    srcCourseId: string,
+    lessonIdx: number,
+    rawVal: string,
+    maxAvail: number
+  ) => {
+    const parsed = parseInt(rawVal, 10);
+    const clamped = Number.isNaN(parsed) ? 0 : Math.max(0, Math.min(maxAvail, parsed));
+    setQuizConfig((prev) => {
+      const curPart = prev[partKey];
+      const prevExtMap = curPart.externalCourseCounts || {};
+      const prevSel = prevExtMap[srcCourseId] || {};
+      const nextLessonCounts: Record<number, number> = {
+        ...(prevSel.lessonCounts || {}),
+      };
+      if (clamped > 0) {
+        nextLessonCounts[lessonIdx] = clamped;
+      } else {
+        delete nextLessonCounts[lessonIdx];
+      }
+
+      const nextMap: Record<string, ExternalCourseReuseSelection> = { ...prevExtMap };
+      const hasAnyLesson = Object.keys(nextLessonCounts).length > 0;
+      if (hasAnyLesson) {
+        nextMap[srcCourseId] = { lessonCounts: nextLessonCounts };
+      } else {
+        delete nextMap[srcCourseId];
+      }
+
+      return {
+        ...prev,
+        [partKey]: {
+          ...curPart,
+          externalCourseCounts: nextMap,
+          count: computeTotalSelectedFromExternalMap(partKey, nextMap),
+        },
+      };
+    });
+  };
+
+  const clearExternalLessonBreakdown = (partKey: 'p1' | 'p2' | 'p3', srcCourseId: string) => {
+    setQuizConfig((prev) => {
+      const curPart = prev[partKey];
+      const nextMap = { ...(curPart.externalCourseCounts || {}) };
+      delete nextMap[srcCourseId];
+      return {
+        ...prev,
+        [partKey]: {
+          ...curPart,
+          externalCourseCounts: nextMap,
+          count: computeTotalSelectedFromExternalMap(partKey, nextMap),
+        },
+      };
+    });
+  };
+
+  const toggleExpandExternalCourse = (partKey: 'p1' | 'p2' | 'p3', srcCourseId: string) => {
+    const key = `${partKey}:${srcCourseId}`;
+    setExpandedExternalCourses((prev) => ({
+      ...prev,
+      [key]: !prev[key],
+    }));
+  };
+
   const handleLessonChange = (idx: number, field: keyof Lesson, value: any) => {
     const updated = [...lessons];
     updated[idx] = { ...updated[idx], [field]: value };
@@ -598,27 +806,73 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
 
     const finalCourseId = courseId || courseToEdit?.courseId || `KH_${Date.now()}`;
 
-    const sanitizeReusePart = <T extends { count: number; lessonCounts?: Record<number, number> }>(
+    const sanitizeReusePart = <
+      T extends {
+        count: number;
+        lessonCounts?: Record<number, number>;
+        externalCourseCounts?: Record<string, ExternalCourseReuseSelection>;
+      }
+    >(
       part: T,
       partKey: 'p1' | 'p2' | 'p3'
     ): T => {
-      if (quizConfig.sourceMode !== 'REUSE_EXERCISES') return part;
-      const nextCounts: Record<number, number> = {};
-      let sum = 0;
-      lessons.forEach((l, i) => {
-        const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
-        const clamped = Math.max(0, Math.min(avail, Number(part.lessonCounts?.[i] || 0)));
-        if (clamped > 0) {
-          nextCounts[i] = clamped;
-          sum += clamped;
-        }
-      });
-      return {
-        ...part,
-        lessonCounts: nextCounts,
-        count: sum,
-      };
+      if (quizConfig.sourceMode === 'REUSE_EXERCISES') {
+        const nextCounts: Record<number, number> = {};
+        let sum = 0;
+        lessons.forEach((l, i) => {
+          const avail = l.exerciseConfig?.[partKey]?.bank?.length || 0;
+          const clamped = Math.max(0, Math.min(avail, Number(part.lessonCounts?.[i] || 0)));
+          if (clamped > 0) {
+            nextCounts[i] = clamped;
+            sum += clamped;
+          }
+        });
+        return {
+          ...part,
+          lessonCounts: nextCounts,
+          count: sum,
+        };
+      }
+
+      if (quizConfig.sourceMode === 'REUSE_CREATED_COURSES') {
+        const nextExtCounts: Record<string, ExternalCourseReuseSelection> = {};
+        let sum = 0;
+        createdCoursesPool.forEach((srcCourse) => {
+          const rawSel = part.externalCourseCounts?.[srcCourse.courseId];
+          if (!rawSel) return;
+          const stat = computeExternalCoursePartStats(srcCourse, partKey, rawSel);
+          if (stat.hasLessonBreakdown) {
+            const cleanedLessons: Record<number, number> = {};
+            stat.perLesson.forEach((item) => {
+              if (item.selected > 0) {
+                cleanedLessons[item.idx] = item.selected;
+              }
+            });
+            if (Object.keys(cleanedLessons).length > 0) {
+              nextExtCounts[srcCourse.courseId] = { lessonCounts: cleanedLessons };
+              sum += stat.selected;
+            }
+          } else if (stat.selected > 0) {
+            nextExtCounts[srcCourse.courseId] = { count: stat.selected };
+            sum += stat.selected;
+          }
+        });
+        return {
+          ...part,
+          externalCourseCounts: nextExtCounts,
+          count: sum,
+        };
+      }
+
+      return part;
     };
+
+    const resolvedSourceMode: CourseQuizConfig['sourceMode'] =
+      quizConfig.sourceMode === 'REUSE_EXERCISES'
+        ? 'REUSE_EXERCISES'
+        : quizConfig.sourceMode === 'REUSE_CREATED_COURSES'
+        ? 'REUSE_CREATED_COURSES'
+        : 'UPLOAD';
 
     const courseData: Course = {
       courseId: finalCourseId,
@@ -632,7 +886,7 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
       lessons,
       quizConfig: {
         ...quizConfig,
-        sourceMode: quizConfig.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
+        sourceMode: resolvedSourceMode,
         enabled: enableQuiz,
         p1: sanitizeReusePart(quizConfig.p1, 'p1'),
         p2: sanitizeReusePart(quizConfig.p2, 'p2'),
@@ -1573,12 +1827,12 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                   </div>
                 </div>
 
-                {/* 2 Options Mode Switcher */}
-                <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2">
+                {/* 3 Options Mode Switcher */}
+                <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-2.5">
                   <div className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                     Nguồn ngân hàng câu hỏi bài kiểm tra cuối khóa
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                     <button
                       type="button"
                       onClick={() =>
@@ -1588,7 +1842,7 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                         })
                       }
                       className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
-                        quizConfig.sourceMode !== 'REUSE_EXERCISES'
+                        quizConfig.sourceMode !== 'REUSE_EXERCISES' && quizConfig.sourceMode !== 'REUSE_CREATED_COURSES'
                           ? 'bg-blue-50 border-blue-500 ring-2 ring-blue-500/15'
                           : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
                       }`}
@@ -1596,12 +1850,12 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                       <div className="flex items-center gap-2">
                         <span
                           className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                            quizConfig.sourceMode !== 'REUSE_EXERCISES'
+                            quizConfig.sourceMode !== 'REUSE_EXERCISES' && quizConfig.sourceMode !== 'REUSE_CREATED_COURSES'
                               ? 'border-blue-600 bg-blue-600'
                               : 'border-slate-400 bg-white'
                           }`}
                         >
-                          {quizConfig.sourceMode !== 'REUSE_EXERCISES' && (
+                          {quizConfig.sourceMode !== 'REUSE_EXERCISES' && quizConfig.sourceMode !== 'REUSE_CREATED_COURSES' && (
                             <span className="w-1.5 h-1.5 rounded-full bg-white" />
                           )}
                         </span>
@@ -1645,13 +1899,48 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-500 mt-1 pl-6">
-                        Chọn số câu cần lấy từ kho bài tập củng cố từng bài học, sinh đề ngẫu nhiên mỗi lượt thi.
+                        Chọn số câu cần lấy từ bài tập củng cố của các bài học trong khóa học hiện tại.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setQuizConfig({
+                          ...quizConfig,
+                          sourceMode: 'REUSE_CREATED_COURSES',
+                        })
+                      }
+                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        quizConfig.sourceMode === 'REUSE_CREATED_COURSES'
+                          ? 'bg-emerald-50 border-emerald-500 ring-2 ring-emerald-500/15'
+                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                            quizConfig.sourceMode === 'REUSE_CREATED_COURSES'
+                              ? 'border-emerald-600 bg-emerald-600'
+                              : 'border-slate-400 bg-white'
+                          }`}
+                        >
+                          {quizConfig.sourceMode === 'REUSE_CREATED_COURSES' && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                          )}
+                        </span>
+                        <span className="font-bold text-xs text-slate-900">
+                          3. Dùng lại từ các khóa học đã tạo
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 mt-1 pl-6">
+                        Lấy câu hỏi từ bài tập củng cố của các khóa học đã tạo trong hệ thống.
                       </p>
                     </button>
                   </div>
                 </div>
 
-                {quizConfig.sourceMode !== 'REUSE_EXERCISES' ? (
+                {quizConfig.sourceMode !== 'REUSE_EXERCISES' && quizConfig.sourceMode !== 'REUSE_CREATED_COURSES' ? (
                   <>
                     {/* OPTION 1: UPLOAD NEW WORD FILES */}
                     {/* Final Quiz Part 1 */}
@@ -1961,8 +2250,8 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                       )}
                     </div>
                   </>
-                ) : (
-                  /* OPTION 2: REUSE FROM LESSON EXERCISES */
+                ) : quizConfig.sourceMode === 'REUSE_EXERCISES' ? (
+                  /* OPTION 2: REUSE FROM LESSON EXERCISES IN CURRENT COURSE */
                   <div className="space-y-3">
                     {(['p1', 'p2', 'p3'] as const).map((partKey) => {
                       const partLabel =
@@ -2136,6 +2425,334 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
                             Hệ thống sẽ rút ngẫu nhiên đúng số câu đã chọn cho từng bài và đảo thứ tự đáp án mỗi lần học sinh thi.
                           </span>
                           <span className="font-extrabold text-indigo-800 bg-white px-2.5 py-1 rounded-lg border border-indigo-200 shrink-0">
+                            Tổng: {totalQ} câu • {totalPts} điểm
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                ) : (
+                  /* OPTION 3: REUSE FROM EXERCISES OF CREATED COURSES */
+                  <div className="space-y-3">
+                    {createdCoursesPool.length > 0 && (
+                      <div className="p-3 bg-white border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                        <div className="relative flex-1">
+                          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={externalCourseSearch}
+                            onChange={(e) => setExternalCourseSearch(e.target.value)}
+                            placeholder="Tìm khóa học đã tạo theo tên hoặc giáo viên..."
+                            className="w-full pl-8 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                          />
+                        </div>
+                        <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer shrink-0 select-none">
+                          <input
+                            type="checkbox"
+                            checked={onlyMyExternalCourses}
+                            onChange={(e) => setOnlyMyExternalCourses(e.target.checked)}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                          />
+                          <span>Chỉ hiện khóa học của tôi</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {(['p1', 'p2', 'p3'] as const).map((partKey) => {
+                      const partLabel =
+                        partKey === 'p1'
+                          ? 'Phần 1. Trắc nghiệm nhiều lựa chọn'
+                          : partKey === 'p2'
+                          ? 'Phần 2. Trắc nghiệm đúng sai'
+                          : 'Phần 3. Câu trả lời ngắn';
+                      const isPartEnabled =
+                        partKey === 'p1'
+                          ? quizConfig.p1.enabled
+                          : partKey === 'p2'
+                          ? quizConfig.p2.enabled
+                          : quizConfig.p3.enabled;
+                      const partTotalScore =
+                        partKey === 'p1'
+                          ? quizConfig.p1.totalScore
+                          : partKey === 'p2'
+                          ? quizConfig.p2.totalScore
+                          : quizConfig.p3.totalScore;
+                      const extStats = getClampedExternalReuseStats(partKey);
+
+                      return (
+                        <div key={partKey} className="p-3.5 bg-white border border-slate-200 rounded-xl space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="checkbox"
+                                id={`ext_reuse_${partKey}_enable`}
+                                checked={isPartEnabled}
+                                onChange={(e) => {
+                                  if (partKey === 'p1') {
+                                    setQuizConfig({ ...quizConfig, p1: { ...quizConfig.p1, enabled: e.target.checked } });
+                                  } else if (partKey === 'p2') {
+                                    setQuizConfig({ ...quizConfig, p2: { ...quizConfig.p2, enabled: e.target.checked } });
+                                  } else {
+                                    setQuizConfig({ ...quizConfig, p3: { ...quizConfig.p3, enabled: e.target.checked } });
+                                  }
+                                }}
+                              />
+                              <label htmlFor={`ext_reuse_${partKey}_enable`} className="font-bold text-xs sm:text-sm text-slate-800 cursor-pointer">
+                                {partLabel}
+                              </label>
+                            </div>
+
+                            {isPartEnabled && (
+                              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Đã chọn: {extStats.totalSelected} / {extStats.totalAvailable} câu khả dụng
+                              </span>
+                            )}
+                          </div>
+
+                          {isPartEnabled && (
+                            <div className="space-y-3 pl-1 sm:pl-5">
+                              {/* Tổng điểm input for this part */}
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                                <div>
+                                  <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                                    Tổng điểm {partKey === 'p1' ? 'Phần 1' : partKey === 'p2' ? 'Phần 2' : 'Phần 3'}
+                                  </label>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="0.25"
+                                    placeholder={partKey === 'p2' ? 'VD: 4' : 'VD: 3'}
+                                    value={partTotalScore || ''}
+                                    onChange={(e) => {
+                                      const val = parseFloat(e.target.value);
+                                      const safeVal = isNaN(val) ? 0 : Math.max(0, val);
+                                      if (partKey === 'p1') {
+                                        setQuizConfig({ ...quizConfig, p1: { ...quizConfig.p1, totalScore: safeVal } });
+                                      } else if (partKey === 'p2') {
+                                        setQuizConfig({ ...quizConfig, p2: { ...quizConfig.p2, totalScore: safeVal } });
+                                      } else {
+                                        setQuizConfig({ ...quizConfig, p3: { ...quizConfig.p3, totalScore: safeVal } });
+                                      }
+                                    }}
+                                    className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-lg font-bold text-blue-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500"
+                                  />
+                                </div>
+                                <div className="text-[11px] text-slate-600 leading-relaxed">
+                                  {partKey === 'p2' ? (
+                                    <span>
+                                      Điểm mỗi câu tự chia đều theo Tổng điểm (đúng 1 ý: 10%, 2 ý: 25%, 3 ý: 50%, 4 ý: 100%). Nếu để trống/0 sẽ tính 1.0đ/câu.
+                                    </span>
+                                  ) : (
+                                    <span>
+                                      Điểm mỗi câu tự chia đều bằng Tổng điểm ÷ Tổng số câu lấy từ các khóa học đã chọn.
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Created courses list with exercise banks */}
+                              {createdCoursesPool.length === 0 ? (
+                                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
+                                  Chưa có khóa học nào khác đã tạo trong hệ thống. Vui lòng tạo khóa học có <strong>Bài tập củng cố</strong> trước hoặc chọn nguồn khác.
+                                </div>
+                              ) : filteredCreatedCoursesPool.length === 0 ? (
+                                <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-600">
+                                  Không tìm thấy khóa học nào khớp bộ lọc tìm kiếm.
+                                </div>
+                              ) : (
+                                <div className="border border-slate-200 rounded-lg overflow-hidden divide-y divide-slate-200">
+                                  <div className="bg-slate-100/80 px-3 py-2 grid grid-cols-12 gap-2 text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                                    <div className="col-span-6">Khóa học đã tạo (Bài tập củng cố)</div>
+                                    <div className="col-span-3 text-center">Kho khả dụng</div>
+                                    <div className="col-span-3 text-right">Số câu cần lấy</div>
+                                  </div>
+                                  {filteredCreatedCoursesPool.map((srcCourse) => {
+                                    const stat = extStats.byCourseId[srcCourse.courseId] || computeExternalCoursePartStats(srcCourse, partKey);
+                                    const expandKey = `${partKey}:${srcCourse.courseId}`;
+                                    const isExpanded = Boolean(expandedExternalCourses[expandKey]);
+
+                                    return (
+                                      <div key={srcCourse.courseId} className="bg-white">
+                                        <div className="px-3 py-2.5 grid grid-cols-12 gap-2 items-center hover:bg-slate-50/70 transition-colors">
+                                          <div className="col-span-6 min-w-0 space-y-1">
+                                            <span
+                                              className="text-xs font-bold text-slate-800 block truncate"
+                                              title={stat.title}
+                                            >
+                                              {stat.title || '(Chưa đặt tên)'}
+                                            </span>
+                                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500">
+                                              <span className="truncate max-w-[160px]">
+                                                GV: {stat.authorName || 'Giáo viên'}
+                                              </span>
+                                              {stat.totalLessons > 0 && (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => toggleExpandExternalCourse(partKey, srcCourse.courseId)}
+                                                  className="inline-flex items-center gap-0.5 font-bold text-emerald-700 hover:text-emerald-800 cursor-pointer"
+                                                >
+                                                  {isExpanded ? (
+                                                    <ChevronDown className="w-3 h-3" />
+                                                  ) : (
+                                                    <ChevronRight className="w-3 h-3" />
+                                                  )}
+                                                  <span>
+                                                    Chọn từng bài ({stat.lessonsWithBank}/{stat.totalLessons} bài có câu hỏi)
+                                                  </span>
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+
+                                          <div className="col-span-3 text-center">
+                                            <span
+                                              className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                                                stat.totalAvail > 0
+                                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                  : 'bg-slate-100 text-slate-400 border-slate-200'
+                                              }`}
+                                            >
+                                              {stat.totalAvail} câu
+                                            </span>
+                                          </div>
+
+                                          <div className="col-span-3 flex items-center justify-end gap-1.5">
+                                            {stat.hasLessonBreakdown ? (
+                                              <div className="flex items-center gap-1">
+                                                <span
+                                                  className="px-2 py-1 text-xs font-extrabold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md"
+                                                  title="Tổng số câu đã chọn từ từng bài học bên dưới"
+                                                >
+                                                  {stat.selected} câu
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => clearExternalLessonBreakdown(partKey, srcCourse.courseId)}
+                                                  className="p-1 text-slate-400 hover:text-rose-600 rounded cursor-pointer"
+                                                  title="Xóa chọn theo bài để nhập gộp theo khóa"
+                                                >
+                                                  <X className="w-3.5 h-3.5" />
+                                                </button>
+                                              </div>
+                                            ) : (
+                                              <>
+                                                <input
+                                                  type="number"
+                                                  min={0}
+                                                  max={stat.totalAvail}
+                                                  disabled={stat.totalAvail === 0}
+                                                  placeholder="0"
+                                                  value={stat.selected > 0 ? stat.selected : ''}
+                                                  onChange={(e) =>
+                                                    handleExternalCourseCountChange(
+                                                      partKey,
+                                                      srcCourse.courseId,
+                                                      e.target.value,
+                                                      stat.totalAvail
+                                                    )
+                                                  }
+                                                  className="w-20 px-2 py-1 text-xs text-right font-bold bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                                />
+                                                <span className="text-[11px] text-slate-400 font-medium shrink-0">
+                                                  /{stat.totalAvail}
+                                                </span>
+                                              </>
+                                            )}
+                                          </div>
+                                        </div>
+
+                                        {isExpanded && (
+                                          <div className="bg-slate-50/90 border-t border-slate-200 px-3 py-2 space-y-1.5">
+                                            <div className="flex items-center justify-between text-[10.5px] text-slate-500 font-semibold pb-1">
+                                              <span className="flex items-center gap-1">
+                                                <Layers className="w-3 h-3 text-emerald-600" />
+                                                Chọn chi tiết theo từng bài học trong "{stat.title}"
+                                              </span>
+                                              {!stat.hasLessonBreakdown && stat.selected > 0 && (
+                                                <span className="text-amber-700 font-bold">
+                                                  Đang lấy gộp cả khóa: {stat.selected} câu (nhập bên dưới để chuyển sang chọn từng bài)
+                                                </span>
+                                              )}
+                                            </div>
+                                            {stat.perLesson.map((lessonItem) => (
+                                              <div
+                                                key={lessonItem.idx}
+                                                className="grid grid-cols-12 gap-2 items-center py-1 px-2 rounded-md bg-white border border-slate-200/80"
+                                              >
+                                                <div className="col-span-6 min-w-0">
+                                                  <span className="text-[11px] font-semibold text-slate-700 block truncate">
+                                                    Bài {lessonItem.idx + 1}: {lessonItem.title?.trim() || '(Chưa đặt tên)'}
+                                                  </span>
+                                                </div>
+                                                <div className="col-span-3 text-center">
+                                                  <span
+                                                    className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                                      lessonItem.avail > 0
+                                                        ? 'bg-emerald-50 text-emerald-700'
+                                                        : 'bg-slate-100 text-slate-400'
+                                                    }`}
+                                                  >
+                                                    {lessonItem.avail} câu
+                                                  </span>
+                                                </div>
+                                                <div className="col-span-3 flex items-center justify-end gap-1">
+                                                  <input
+                                                    type="number"
+                                                    min={0}
+                                                    max={lessonItem.avail}
+                                                    disabled={lessonItem.avail === 0}
+                                                    placeholder="0"
+                                                    value={lessonItem.selected > 0 ? lessonItem.selected : ''}
+                                                    onChange={(e) =>
+                                                      handleExternalLessonCountChange(
+                                                        partKey,
+                                                        srcCourse.courseId,
+                                                        lessonItem.idx,
+                                                        e.target.value,
+                                                        lessonItem.avail
+                                                      )
+                                                    }
+                                                    className="w-16 px-1.5 py-0.5 text-[11px] text-right font-bold bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                                  />
+                                                  <span className="text-[10px] text-slate-400 font-medium shrink-0">
+                                                    /{lessonItem.avail}
+                                                  </span>
+                                                </div>
+                                              </div>
+                                            ))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Live summary of reused final quiz from created courses */}
+                    {(() => {
+                      const s1 = quizConfig.p1.enabled ? getClampedExternalReuseStats('p1').totalSelected : 0;
+                      const s2 = quizConfig.p2.enabled ? getClampedExternalReuseStats('p2').totalSelected : 0;
+                      const s3 = quizConfig.p3.enabled ? getClampedExternalReuseStats('p3').totalSelected : 0;
+                      const totalQ = s1 + s2 + s3;
+                      const sc1 = quizConfig.p1.enabled ? Number(quizConfig.p1.totalScore || 0) : 0;
+                      const sc2 = quizConfig.p2.enabled
+                        ? (Number(quizConfig.p2.totalScore || 0) > 0
+                            ? Number(quizConfig.p2.totalScore || 0)
+                            : s2 * (quizConfig.p2.scores?.s4 || 1.0))
+                        : 0;
+                      const sc3 = quizConfig.p3.enabled ? Number(quizConfig.p3.totalScore || 0) : 0;
+                      const totalPts = Math.round((sc1 + sc2 + sc3) * 100) / 100;
+                      return (
+                        <div className="p-3 bg-emerald-50/80 border border-emerald-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="text-emerald-900 font-medium">
+                            Hệ thống sẽ rút ngẫu nhiên đúng số câu đã chọn từ Bài tập củng cố của các khóa học và đảo thứ tự đáp án mỗi lần học sinh thi.
+                          </span>
+                          <span className="font-extrabold text-emerald-800 bg-white px-2.5 py-1 rounded-lg border border-emerald-200 shrink-0">
                             Tổng: {totalQ} câu • {totalPts} điểm
                           </span>
                         </div>
@@ -2534,13 +3151,18 @@ export const CourseEditorModal: React.FC<CourseEditorModalProps> = ({
           setEnableQuiz(q.enabled !== false);
           setQuizConfig({
             enabled: q.enabled !== false,
-            sourceMode: q.sourceMode === 'REUSE_EXERCISES' ? 'REUSE_EXERCISES' : 'UPLOAD',
+            sourceMode:
+              q.sourceMode === 'REUSE_EXERCISES'
+                ? 'REUSE_EXERCISES'
+                : q.sourceMode === 'REUSE_CREATED_COURSES'
+                ? 'REUSE_CREATED_COURSES'
+                : 'UPLOAD',
             durationMin: q.durationMin || 15,
             maxAttempts: q.maxAttempts || 1,
             passingScore: q.passingScore !== undefined ? q.passingScore : 80,
-            p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p1 || {}) },
-            p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, ...(q.p2 || {}) },
-            p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, ...(q.p3 || {}) },
+            p1: { enabled: true, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p1 || {}) },
+            p2: { enabled: false, count: 0, totalScore: 0, scores: { s1: 0.1, s2: 0.25, s3: 0.5, s4: 1.0 }, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p2 || {}) },
+            p3: { enabled: false, count: 0, totalScore: 0, bank: [], lessonCounts: {}, externalCourseCounts: {}, ...(q.p3 || {}) },
           });
 
           const cert = prefilledCourse.certificateConfig || {};

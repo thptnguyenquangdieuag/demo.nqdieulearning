@@ -6,7 +6,7 @@ import { AiTutorChat } from './AiTutorChat';
 import { LeaderboardModal } from './LeaderboardModal';
 import { AttendanceExportModal } from './AttendanceExportModal';
 import { LessonQaSection } from './LessonQaSection';
-import { getStoredCertificates, saveStoredCertificate, saveStoredDailyStudyTime, deleteStoredCertificateForUserCourse, deleteStoredQuizStatus, deleteStoredQuizProgress } from '../lib/storage';
+import { getStoredCertificates, saveStoredCertificate, saveStoredDailyStudyTime, deleteStoredCertificateForUserCourse, deleteStoredQuizStatus, deleteStoredQuizProgress, getStoredCourses } from '../lib/storage';
 import { getCourseTimeStatus, formatDateTimeDisplay, getTimeRemainingText } from '../lib/courseTime';
 import {
   ArrowLeft,
@@ -40,6 +40,7 @@ import {
 
 interface LearningWorkspaceProps {
   course: Course;
+  allCourses?: Course[];
   currentUser: User;
   userProgress: Record<string, any>;
   quizStatus: Record<string, any>;
@@ -53,6 +54,7 @@ interface LearningWorkspaceProps {
 
 export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
   course,
+  allCourses,
   currentUser,
   userProgress,
   quizStatus,
@@ -769,6 +771,9 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
       if (detail.length === 0 && course.quizConfig) {
         const questions: ActiveQuizDetailResult[] = [];
         const isReuseMode = course.quizConfig.sourceMode === 'REUSE_EXERCISES';
+        const isReuseExternalMode = course.quizConfig.sourceMode === 'REUSE_CREATED_COURSES';
+        const resolvedAllCourses = allCourses && allCourses.length > 0 ? allCourses : getStoredCourses();
+
         const collectReusePool = (partKey: 'p1' | 'p2' | 'p3') => {
           const counts = course.quizConfig?.[partKey]?.lessonCounts || {};
           const pool: any[] = [];
@@ -780,12 +785,53 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
           return pool;
         };
 
-        const p1Source = isReuseMode ? collectReusePool('p1') : (course.quizConfig.p1?.bank || []);
-        const p2Source = isReuseMode ? collectReusePool('p2') : (course.quizConfig.p2?.bank || []);
-        const p3Source = isReuseMode ? collectReusePool('p3') : (course.quizConfig.p3?.bank || []);
+        const collectExternalReusePool = (partKey: 'p1' | 'p2' | 'p3') => {
+          const extCounts = course.quizConfig?.[partKey]?.externalCourseCounts || {};
+          const pool: any[] = [];
+          Object.entries(extCounts).forEach(([srcCourseId, sel]: [string, any]) => {
+            const srcCourse = resolvedAllCourses.find((c) => c.courseId === srcCourseId);
+            if (!srcCourse || !sel) return;
+            const hasLessonBreakdown = Boolean(
+              sel.lessonCounts && Object.values(sel.lessonCounts).some((v: any) => Number(v) > 0)
+            );
+            if (hasLessonBreakdown && sel.lessonCounts) {
+              Object.entries(sel.lessonCounts).forEach(([lIdxStr, reqVal]) => {
+                const lIdx = Number(lIdxStr);
+                const bank = srcCourse.lessons?.[lIdx]?.exerciseConfig?.[partKey]?.bank || [];
+                const take = Math.max(0, Math.min(bank.length, Number(reqVal || 0)));
+                if (take > 0) pool.push(...bank.slice(0, take));
+              });
+            } else if (Number(sel.count || 0) > 0) {
+              const combined = (srcCourse.lessons || []).flatMap(
+                (l) => l.exerciseConfig?.[partKey]?.bank || []
+              );
+              const take = Math.max(0, Math.min(combined.length, Number(sel.count || 0)));
+              if (take > 0) pool.push(...combined.slice(0, take));
+            }
+          });
+          return pool;
+        };
+
+        const p1Source = isReuseMode
+          ? collectReusePool('p1')
+          : isReuseExternalMode
+          ? collectExternalReusePool('p1')
+          : (course.quizConfig.p1?.bank || []);
+        const p2Source = isReuseMode
+          ? collectReusePool('p2')
+          : isReuseExternalMode
+          ? collectExternalReusePool('p2')
+          : (course.quizConfig.p2?.bank || []);
+        const p3Source = isReuseMode
+          ? collectReusePool('p3')
+          : isReuseExternalMode
+          ? collectExternalReusePool('p3')
+          : (course.quizConfig.p3?.bank || []);
+
+        const isAnyReuse = isReuseMode || isReuseExternalMode;
 
         if (course.quizConfig.p1?.enabled !== false && p1Source.length) {
-          const drawCount = isReuseMode ? p1Source.length : (course.quizConfig.p1.count || p1Source.length);
+          const drawCount = isAnyReuse ? p1Source.length : (course.quizConfig.p1.count || p1Source.length);
           const p1Tot = Number(course.quizConfig.p1.totalScore || 0) || ((course.quizConfig.p2?.enabled || course.quizConfig.p3?.enabled) ? 3 : 10);
           const perScore = drawCount > 0 ? p1Tot / drawCount : 1;
           p1Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
@@ -803,7 +849,7 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
           });
         }
         if (course.quizConfig.p2?.enabled && p2Source.length) {
-          const drawCount = isReuseMode ? p2Source.length : (course.quizConfig.p2.count || p2Source.length);
+          const drawCount = isAnyReuse ? p2Source.length : (course.quizConfig.p2.count || p2Source.length);
           const p2Tot = Number(course.quizConfig.p2.totalScore || 0);
           const p2MaxPerQ = p2Tot > 0 && drawCount > 0 ? (p2Tot / drawCount) : (course.quizConfig.p2?.scores?.s4 || 1.0);
           p2Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
@@ -822,7 +868,7 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
           });
         }
         if (course.quizConfig.p3?.enabled && p3Source.length) {
-          const drawCount = isReuseMode ? p3Source.length : (course.quizConfig.p3.count || p3Source.length);
+          const drawCount = isAnyReuse ? p3Source.length : (course.quizConfig.p3.count || p3Source.length);
           const p3Tot = Number(course.quizConfig.p3.totalScore || 0) || 3;
           const perScore = drawCount > 0 ? p3Tot / drawCount : 1;
           p3Source.slice(0, drawCount).forEach((q: any, qIdx: number) => {
@@ -1024,6 +1070,8 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
     }
 
     const isReuseMode = quizType === 'FINAL' && qConfig?.sourceMode === 'REUSE_EXERCISES';
+    const isReuseExternalMode = quizType === 'FINAL' && qConfig?.sourceMode === 'REUSE_CREATED_COURSES';
+    const resolvedAllCourses = allCourses && allCourses.length > 0 ? allCourses : getStoredCourses();
     const questions: ActiveQuizQuestion[] = [];
 
     const drawReuseQuestionsForPart = (partKey: 'p1' | 'p2' | 'p3') => {
@@ -1040,10 +1088,45 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
       return shuffleArray(collected);
     };
 
+    const drawExternalReuseQuestionsForPart = (partKey: 'p1' | 'p2' | 'p3') => {
+      const extCounts = qConfig?.[partKey]?.externalCourseCounts || {};
+      const collected: any[] = [];
+      Object.entries(extCounts).forEach(([srcCourseId, sel]: [string, any]) => {
+        const srcCourse = resolvedAllCourses.find((c) => c.courseId === srcCourseId);
+        if (!srcCourse || !sel) return;
+        const hasLessonBreakdown = Boolean(
+          sel.lessonCounts && Object.values(sel.lessonCounts).some((v: any) => Number(v) > 0)
+        );
+        if (hasLessonBreakdown && sel.lessonCounts) {
+          Object.entries(sel.lessonCounts).forEach(([lIdxStr, reqVal]) => {
+            const lIdx = Number(lIdxStr);
+            const bank = srcCourse.lessons?.[lIdx]?.exerciseConfig?.[partKey]?.bank || [];
+            const requested = Math.max(0, Number(reqVal || 0));
+            const take = Math.min(requested, bank.length);
+            if (take > 0) {
+              collected.push(...shuffleArray(bank).slice(0, take));
+            }
+          });
+        } else if (Number(sel.count || 0) > 0) {
+          const combinedBank = (srcCourse.lessons || []).flatMap(
+            (l) => l.exerciseConfig?.[partKey]?.bank || []
+          );
+          const requested = Math.max(0, Number(sel.count || 0));
+          const take = Math.min(requested, combinedBank.length);
+          if (take > 0) {
+            collected.push(...shuffleArray(combinedBank).slice(0, take));
+          }
+        }
+      });
+      return shuffleArray(collected);
+    };
+
     // Part 1
     if (qConfig.p1 && qConfig.p1.enabled) {
       const drawP1 = isReuseMode
         ? drawReuseQuestionsForPart('p1')
+        : isReuseExternalMode
+        ? drawExternalReuseQuestionsForPart('p1')
         : (qConfig.p1.bank?.length
             ? shuffleArray(qConfig.p1.bank).slice(0, qConfig.p1.count || qConfig.p1.bank.length)
             : []);
@@ -1090,6 +1173,8 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
     if (qConfig.p2 && qConfig.p2.enabled) {
       const drawP2 = isReuseMode
         ? drawReuseQuestionsForPart('p2')
+        : isReuseExternalMode
+        ? drawExternalReuseQuestionsForPart('p2')
         : (qConfig.p2.bank?.length
             ? shuffleArray(qConfig.p2.bank).slice(0, qConfig.p2.count || qConfig.p2.bank.length)
             : []);
@@ -1146,6 +1231,8 @@ export const LearningWorkspace: React.FC<LearningWorkspaceProps> = ({
     if (qConfig.p3 && qConfig.p3.enabled) {
       const drawP3 = isReuseMode
         ? drawReuseQuestionsForPart('p3')
+        : isReuseExternalMode
+        ? drawExternalReuseQuestionsForPart('p3')
         : (qConfig.p3.bank?.length
             ? shuffleArray(qConfig.p3.bank).slice(0, qConfig.p3.count || qConfig.p3.bank.length)
             : []);

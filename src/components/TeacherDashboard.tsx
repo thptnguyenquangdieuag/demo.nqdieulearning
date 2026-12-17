@@ -1329,6 +1329,7 @@ export const TeacherDashboard: React.FC<TeacherDashboardProps> = ({
       <CourseEditorModal
         isOpen={editorOpen}
         courseToEdit={courseToEdit}
+        availableCourses={courses}
         currentUser={currentUser}
         onClose={() => setEditorOpen(false)}
         onSaveSuccess={(savedCourse) => {
